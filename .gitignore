@@ -1,0 +1,109 @@
+# ---------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# 虚拟环境
+.venv/
+venv/
+ENV/
+env/
+.python-version
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ---------------------------------------------------------------
+# 测试与类型检查缓存
+# ---------------------------------------------------------------
+.pytest_cache/
+.cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.ruff_cache/
+.hypothesis/
+
+# ---------------------------------------------------------------
+# 运行时数据（可随时重建，绝不入库）
+#   试听缓存 / 成品音频 / 任务临时分段 / 历史记录
+# ---------------------------------------------------------------
+data/previews/*
+data/outputs/*
+data/tmp/*
+data/history.json
+
+# 目录本身保留
+!data/previews/.gitkeep
+!data/outputs/.gitkeep
+!data/tmp/.gitkeep
+
+# 服务运行日志
+run.log
+run.err
+*.log
+
+# 冒烟测试与调试产生的临时文件
+_smoke.docx
+_smoke*.mp3
+_smoke*.json
+_t_*
+_acc.py
+_chk.py
+_leak.py
+_sil.py
+smoke_*.mp3
+*.tmp
+
+# ---------------------------------------------------------------
+# 编辑器 / 操作系统
+# ---------------------------------------------------------------
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ---------------------------------------------------------------
+# 本地环境与私密配置
+# ---------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.local
+*.secret
+config.local.*

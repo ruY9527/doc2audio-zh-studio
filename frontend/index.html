@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>中文语音工坊 · Doc2Audio</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <path d="M4 10v4M8 6v12M12 8v8M16 4v16M20 9v6" />
+      </svg>
+    </div>
+    <div class="brand-text">
+      <h1>中文语音工坊 · Doc2Audio</h1>
+      <p>文档与文本转流畅中文音频</p>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <div class="status-pill" id="statusPill" title="语音服务状态">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">正在检测…</span>
+    </div>
+    <button class="btn btn-ghost" id="historyBtn" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+      历史记录 (<span id="historyCount">0</span>)
+    </button>
+  </div>
+</header>
+
+<main class="workspace">
+  <!-- 左侧：导入 + 编辑 -->
+  <section class="panel panel-left">
+    <div class="card import-card">
+      <div class="card-head">
+        <h2>文档导入</h2>
+        <button class="link-btn" id="toggleImport" type="button">收起</button>
+      </div>
+      <div class="import-body" id="importBody">
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="点击或拖拽上传文档">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <p class="drop-title">拖拽文件到此处，或<span class="accent">点击选择</span></p>
+          <p class="drop-sub">支持 .docx / .doc / .txt / .md，单个文件不超过 20MB</p>
+          <input type="file" id="fileInput" accept=".doc,.docx,.txt,.md,.markdown" hidden />
+        </div>
+        <div class="file-chip hidden" id="fileChip">
+          <span class="file-name" id="fileName"></span>
+          <span class="file-meta" id="fileMeta"></span>
+          <button class="link-btn" id="replaceFile" type="button">替换文件</button>
+          <button class="link-btn danger" id="clearFile" type="button">清空</button>
+        </div>
+        <p class="hint" id="importHint">不传文件也可以：直接在下方输入或粘贴中文内容。</p>
+      </div>
+    </div>
+
+    <div class="card editor-card">
+      <div class="toolbar">
+        <button class="btn btn-soft" id="cleanBtn" type="button" title="合并异常换行、去空格与页码">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 12l4 4L19 6"/></svg>
+          智能清洗
+        </button>
+
+        <label class="switch-group" title="开启后按标题/段落/列表自动插入停顿">
+          <span class="switch">
+            <input type="checkbox" id="autoPauseToggle" checked />
+            <span class="slider"></span>
+          </span>
+          <span class="switch-label">自动按内容停顿</span>
+        </label>
+
+        <button class="btn btn-ghost btn-sm" id="markBtn" type="button" title="把自动识别出的停顿显式标进文本；同时把 [pause]/[break] 统一成 [停顿 X秒]">
+          标出自动停顿
+        </button>
+
+        <span class="toolbar-divider"></span>
+
+        <span class="tool-group-label" title="支持 [停顿 1秒]、[pause]、[break]、[pause 1.5s]、[break=2s]、<break time=&quot;1s&quot;/>">插入停顿</span>
+        <button class="btn btn-chip" data-pause="0.5" type="button">+0.5秒</button>
+        <button class="btn btn-chip" data-pause="1" type="button">+1秒</button>
+        <button class="btn btn-chip" data-pause="2" type="button">+2秒</button>
+        <button class="btn btn-chip" id="customPauseBtn" type="button">自定义</button>
+
+        <span class="spacer"></span>
+        <button class="btn btn-ghost btn-sm danger-text" id="clearTextBtn" type="button">清空文本</button>
+      </div>
+
+      <div class="custom-pause hidden" id="customPauseBox">
+        <label for="customPauseInput">自定义停顿时长（秒）</label>
+        <input type="number" id="customPauseInput" min="0.2" max="5" step="0.1" value="1.5" />
+        <button class="btn btn-primary btn-sm" id="customPauseConfirm" type="button">插入</button>
+        <button class="btn btn-ghost btn-sm" id="customPauseCancel" type="button">取消</button>
+        <span class="hint-inline">可填 0.2 ~ 5.0</span>
+      </div>
+
+      <textarea id="textArea" class="editor" spellcheck="false"
+        placeholder="可直接在此输入或粘贴中文内容，或拖入上方 Word（.doc/.docx）文档……&#10;&#10;长段落会整段连贯合成，不会被逗号切碎；开启「自动按内容停顿」后，标题、段落、列表之间会自动留出节奏。&#10;&#10;停顿标记支持 [停顿 1秒]、[pause]、[break]、[pause 1.5s]、[break=2s]、<break time=&quot;1s&quot;/> 等写法，不会被当作文字朗读。"></textarea>
+
+      <div class="statsbar">
+        <span class="stat"><b id="statChars">0</b> 有效中文字</span>
+        <span class="stat-sep"></span>
+        <span class="stat"><b id="statParas">0</b> 自然段</span>
+        <span class="stat-sep"></span>
+        <span class="stat"><b id="statPauses">0</b> 处手动停顿</span>
+        <span class="stat-sep"></span>
+        <span class="stat">预计 <b id="statDuration">0 秒</b></span>
+        <span class="spacer"></span>
+        <span class="stat muted" id="statStructure">—</span>
+      </div>
+      <div class="toast-inline hidden" id="inlineToast"></div>
+    </div>
+  </section>
+
+  <!-- 右侧：控制 -->
+  <aside class="panel panel-right">
+    <div class="card voice-card">
+      <div class="card-head">
+        <h2>播音员</h2>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-gender="female" role="tab" type="button">女声 (4)</button>
+          <button class="tab" data-gender="male" role="tab" type="button">男声 (4)</button>
+        </div>
+      </div>
+      <div class="voice-grid" id="voiceGrid"></div>
+    </div>
+
+    <div class="card params-card">
+      <div class="card-head"><h2>语速与节奏</h2></div>
+
+      <div class="field">
+        <div class="field-label">
+          <span>语速</span>
+          <span class="value-badge" id="rateValue">1.00x</span>
+        </div>
+        <input type="range" id="rateSlider" min="0.75" max="1.5" step="0.05" value="1" />
+        <div class="range-scale"><span>0.75x</span><span>1.00x</span><span>1.50x</span></div>
+      </div>
+
+      <div class="field">
+        <div class="field-label"><span>停顿节奏</span></div>
+        <div class="segmented" id="presetGroup">
+          <button data-preset="compact" type="button">紧凑</button>
+          <button data-preset="standard" class="active" type="button">标准</button>
+          <button data-preset="relaxed" type="button">舒缓</button>
+        </div>
+        <p class="hint" id="presetHint">标题 1.0s / 段落 0.5s / 列表 0.35s</p>
+      </div>
+
+      <div class="collapse">
+        <button class="collapse-head" id="fineToggle" type="button" aria-expanded="false">
+          <span>精细停顿调节</span>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="chev"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <div class="collapse-body hidden" id="fineBody">
+          <div class="fine-field">
+            <div class="field-label"><span>标题/章节后</span><span class="value-badge" id="headingPauseVal">1.0s</span></div>
+            <input type="range" id="headingPause" min="0.2" max="3.0" step="0.1" value="1.0" />
+          </div>
+          <div class="fine-field">
+            <div class="field-label"><span>自然段之间</span><span class="value-badge" id="paraPauseVal">0.5s</span></div>
+            <input type="range" id="paraPause" min="0.1" max="2.0" step="0.1" value="0.5" />
+          </div>
+          <div class="fine-field">
+            <div class="field-label"><span>列表条目间</span><span class="value-badge" id="listPauseVal">0.35s</span></div>
+            <input type="range" id="listPause" min="0.1" max="1.5" step="0.05" value="0.35" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card action-card">
+      <div class="field">
+        <div class="field-label"><span>导出文件名</span></div>
+        <div class="filename-row">
+          <input type="text" id="filenameInput" placeholder="留空则自动取首行前 15 个字" />
+          <span class="ext">.mp3</span>
+        </div>
+      </div>
+
+      <div class="action-buttons">
+        <button class="btn btn-primary btn-block" id="generateBtn" type="button">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          开始生成 MP3 音频
+        </button>
+        <button class="btn btn-ghost btn-cancel hidden" id="cancelBtn" type="button">取消生成</button>
+      </div>
+
+      <div class="progress-area hidden" id="progressArea">
+        <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+        <div class="progress-meta">
+          <span id="progressStage">准备中…</span>
+          <span id="progressPercent">0%</span>
+        </div>
+      </div>
+
+      <div class="player-area hidden" id="playerArea">
+        <audio id="player" controls preload="metadata"></audio>
+        <div class="player-actions">
+          <div class="rate-tabs" id="playRateTabs">
+            <button data-rate="1" class="active" type="button">1x</button>
+            <button data-rate="1.25" type="button">1.25x</button>
+            <button data-rate="1.5" type="button">1.5x</button>
+          </div>
+          <a class="btn btn-download" id="downloadBtn" href="#" download>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            下载 MP3
+          </a>
+        </div>
+        <p class="player-meta" id="playerMeta"></p>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<!-- 历史抽屉 -->
+<div class="drawer-mask hidden" id="drawerMask"></div>
+<aside class="drawer" id="historyDrawer" aria-hidden="true">
+  <div class="drawer-head">
+    <h2>历史记录</h2>
+    <button class="icon-btn" id="closeDrawer" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="drawer-body" id="historyList"></div>
+</aside>
+
+<div class="toast hidden" id="toast"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
