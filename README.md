@@ -109,8 +109,10 @@ python app.py
 
 | 文件 | 适合谁 | 说明 |
 | :--- | :--- | :--- |
-| `中文语音工坊_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
-| `中文语音工坊_v2.0.0_Win64绿色便携版.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
+| `Doc2AudioStudio_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
+| `Doc2AudioStudio_v2.0.0_Win64_Portable.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
+
+> Release 附件名是 ASCII。GitHub 会把附件名里的中文整段丢掉（`中文语音工坊_v2.0.0_Setup.exe` 会变成 `_v2.0.0_Setup.exe`），所以发布前统一改名。本地 `dist/` 里仍是中文名，下载后也可以随意改名，程序不依赖文件名。
 
 首次运行 Windows 可能弹「Windows 已保护你的电脑」，点 **更多信息 → 仍要运行**（未做商业代码签名）。
 
@@ -568,7 +570,7 @@ git push origin v2.0.0
 3. `choco install innosetup` 装好 Inno Setup（装不上则只出绿色便携版）；
 4. `python scripts/build_desktop.py` 编出 exe、绿色便携版 ZIP 与安装包；
 5. `python scripts/verify_build.py` 真启 exe 等 `/api/health`（`continue-on-error`，无 GUI 的 runner 上失败不阻塞发布）；
-6. 把 `dist/*绿色便携版.zip` 与 `dist/*_Setup.exe` 作为 Release 附件上传，同时留一份 Actions Artifact（保留 30 天）。
+6. 把 dist 里的产物改成 ASCII 名（`Doc2AudioStudio_v2.0.0_Setup.exe` / `Doc2AudioStudio_v2.0.0_Win64_Portable.zip`），删掉同名旧 Release，再作为附件发布，同时留一份 Actions Artifact（保留 30 天）。
 
 也可以在 Actions 页面手动触发，填入一个已存在的标签名。
 
@@ -662,6 +664,14 @@ pydub 的 `export()` 内部会 `subprocess.Popen` 起 ffmpeg，无法传 `creati
 **21. `.gitignore` 的负向规则无法穿透被排除的父目录**
 
 一开始写的是 `build/`，结果 `!build/doc2audio.spec` 完全不生效：git 的规则是「父目录被排除后，子路径的否定规则一律忽略」。改成 `build/*`（排除内容但保留目录本身可遍历）后，`!build/doc2audio.spec` 与 `!build/installer.iss` 才真正放行。同理 `bin/*` + `!bin/.gitkeep` 只让占位文件入库，100MB 的 `ffmpeg.exe` 留在本地由构建脚本自动复制。
+
+**22. Release 附件名必须是 ASCII**
+
+第一次发布 Release 时，`中文语音工坊_v2.0.0_Setup.exe` 在页面上变成了 `_v2.0.0_Setup.exe`、`中文语音工坊_v2.0.0_Win64绿色便携版.zip` 变成了 `_v2.0.0_Win64.zip`——GitHub 会把附件名的非 ASCII 段整段丢弃，只留下 `_` 与后面的 ASCII 部分，而且**不会报错**。所以 workflow 在发布前先用 pwsh `Move-Item` 重命名成 `Doc2AudioStudio_v2.0.0_Setup.exe` / `Doc2AudioStudio_v2.0.0_Win64_Portable.zip`，本地 `dist/` 仍保留中文名。另一个细节：同名 Release 已存在时 `softprops/action-gh-release` 会复用并保留旧附件，因此发布前先 `gh release delete <tag> --yes --cleanup-tag=false` 清一遍，避免新旧附件混杂。
+
+**23. 跨平台断言不能用「看起来像绝对路径」的字符串**
+
+`Path("C:/Windows/win.ini")` 在 Linux 上不是绝对路径，`.resolve()` 会拼到当前工作目录（也就是仓库内部），于是「外部路径应被拒」的断言恰好反了。这个坑只在 GitHub 的 Ubuntu runner 上暴露，本地 Windows 全绿。凡是判断「某路径在允许目录之外」的测试，一律用 `tmp_path` 造真实路径，不要硬编码系统路径。
 
 ---
 

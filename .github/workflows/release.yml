@@ -86,19 +86,31 @@ jobs:
         continue-on-error: true
         run: python scripts/verify_build.py
 
-      - name: 列出待发布文件
+      - name: 重命名为 ASCII 资产名
+        # GitHub Release 会把附件名里的非 ASCII 字符整段丢弃，
+        # 「中文语音工坊_v2.0.0_Setup.exe」会变成「_v2.0.0_Setup.exe」。
+        # 因此发布前统一改成 ASCII 名，本地 dist 仍保留中文名。
         shell: pwsh
         run: |
-          $items = @(
-            Get-ChildItem -Path dist -Filter "*绿色便携版.zip" -File -ErrorAction SilentlyContinue
-            Get-ChildItem -Path dist -Filter "*_Setup.exe" -File -ErrorAction SilentlyContinue
-          )
-          if ($items.Count -eq 0) {
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+
+          $zip = Get-ChildItem -Path dist -Filter "*绿色便携版.zip" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          $setup = Get-ChildItem -Path dist -Filter "*_Setup.exe" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $zip -and -not $setup) {
             Write-Error "dist 目录下没有可发布的产物"
             exit 1
           }
-          foreach ($item in $items) {
-            Write-Host ("资产：{0}（{1:N1} MB）" -f $item.Name, ($item.Length / 1MB))
+
+          if ($zip) {
+            $dest = Join-Path dist "Doc2AudioStudio_v$ver`_Win64_Portable.zip"
+            Move-Item -Path $zip.FullName -Destination $dest -Force
+            Write-Host ("便携版：{0}（{1:N1} MB）" -f (Split-Path $dest -Leaf), ((Get-Item $dest).Length / 1MB))
+          }
+          if ($setup) {
+            $dest = Join-Path dist "Doc2AudioStudio_v$ver`_Setup.exe"
+            Move-Item -Path $setup.FullName -Destination $dest -Force
+            Write-Host ("安装包：{0}（{1:N1} MB）" -f (Split-Path $dest -Leaf), ((Get-Item $dest).Length / 1MB))
           }
 
       - name: 上传构建产物（Actions 页面可下载）
@@ -106,10 +118,20 @@ jobs:
         with:
           name: doc2audio-windows-${{ github.ref_name }}
           path: |
-            dist/*.zip
-            dist/*_Setup.exe
+            dist/Doc2AudioStudio_*_Win64_Portable.zip
+            dist/Doc2AudioStudio_*_Setup.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: 清理旧 Release（避免残留旧附件）
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          gh release delete $tag --yes --cleanup-tag=false 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "已删除旧 Release：$tag" } else { Write-Host "没有旧 Release，跳过" }
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
@@ -118,8 +140,8 @@ jobs:
           name: 中文语音工坊 · Doc2Audio ${{ inputs.tag || github.ref_name }}
           fail_on_unmatched_files: false
           files: |
-            dist/*绿色便携版.zip
-            dist/*_Setup.exe
+            dist/Doc2AudioStudio_*_Win64_Portable.zip
+            dist/Doc2AudioStudio_*_Setup.exe
           body: |
             ## 中文语音工坊 · Doc2Audio ${{ inputs.tag || github.ref_name }}
 
@@ -129,8 +151,10 @@ jobs:
 
             | 文件 | 适合谁 | 说明 |
             | :--- | :--- | :--- |
-            | `中文语音工坊_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动建桌面与开始菜单快捷方式，可正常卸载 |
-            | `中文语音工坊_v2.0.0_Win64绿色便携版.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹里的 `中文语音工坊.exe` |
+            | `Doc2AudioStudio_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动建桌面与开始菜单快捷方式，可正常卸载 |
+            | `Doc2AudioStudio_v2.0.0_Win64_Portable.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹里的 `中文语音工坊.exe` |
+
+            > 附件名用了 ASCII，因为 GitHub 会把 Release 附件名里的中文整段丢弃。下载后可以随意改名，程序不依赖文件名。
 
             首次运行若出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」即可（程序未做商业代码签名）。
 
