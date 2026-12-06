@@ -292,8 +292,17 @@ class TestDesktopApi:
         finally:
             target.unlink(missing_ok=True)
 
-    def test_resolve_inside_data_rejects_outside(self):
-        outside = Path(os.environ.get("SystemRoot", "C:/Windows")) / "win.ini"
+    def test_resolve_inside_data_rejects_outside(self, tmp_path):
+        """仓库之外的真实路径必须被拒。
+
+        不能硬编码 ``C:/Windows`` 之类的系统路径：在 Linux / macOS 上它并不是
+        绝对路径，``Path("C:/Windows/win.ini").resolve()`` 会落到当前工作目录
+        （也就是仓库内部），判定结果就反了。这里用 ``tmp_path`` 造一个必然位于
+        DATA_DIR / RESOURCE_DIR 之外的路径，任何平台都成立。
+        """
+        outside = tmp_path / "outside" / "win.ini"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_bytes(b"x")
         assert backend_main._resolve_inside_data(outside) is None
 
     def test_safe_child_strips_directories(self, tmp_path):

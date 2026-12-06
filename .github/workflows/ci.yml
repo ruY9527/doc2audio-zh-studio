@@ -99,7 +99,22 @@ jobs:
         run: python scripts/ci_check.py
 
       - name: 单元测试与集成测试
-        run: python -m pytest tests -q --color=yes
+        run: |
+          set -o pipefail
+          python -m pytest tests -q --color=yes --tb=short 2>&1 | tee pytest.log
+
+      # 失败时把失败用例逐条写成 GitHub annotation。
+      # 这样即使没有 API 凭证、日志接口 403，也能在 run 页面直接看到是哪条挂了。
+      - name: 失败用例摘要
+        if: failure()
+        run: |
+          echo "----- 失败用例 -----"
+          grep -E '^(FAILED|ERROR) ' pytest.log || echo "（未能匹配到 FAILED/ERROR 行，见下方尾部日志）"
+          grep -E '^(FAILED|ERROR) ' pytest.log | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+          echo "----- 日志尾部 -----"
+          tail -n 120 pytest.log || true
 
   # ---------------------------------------------------------------------
   # Windows 冒烟：验证内绑 ffmpeg 的进程调用、路径与中文编码在 Windows 上正常。
@@ -131,7 +146,23 @@ jobs:
         run: python scripts/ci_check.py
 
       - name: 单元测试与集成测试
-        run: python -m pytest tests -q
+        run: |
+          python -m pytest tests -q --tb=short 2>&1 | Tee-Object -FilePath pytest.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 失败用例摘要
+        if: failure()
+        shell: pwsh
+        run: |
+          Write-Host "----- 失败用例 -----"
+          $failed = Select-String -Path pytest.log -Pattern '^(FAILED|ERROR) ' -ErrorAction SilentlyContinue
+          if ($failed) {
+            $failed | ForEach-Object { Write-Host $_.Line; Write-Host "::error::$($_.Line)" }
+          } else {
+            Write-Host "（未能匹配到 FAILED/ERROR 行，见下方尾部日志）"
+          }
+          Write-Host "----- 日志尾部 -----"
+          if (Test-Path pytest.log) { Get-Content pytest.log -Tail 120 }
 
   # ---------------------------------------------------------------------
   # 联网验收：手动触发。起真实服务 + 真实调用微软语音服务，跑 44 项冒烟。
