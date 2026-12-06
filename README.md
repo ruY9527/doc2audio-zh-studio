@@ -4,10 +4,10 @@
 [![CI](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![edge-tts](https://img.shields.io/badge/TTS-edge--tts-2563EB)](https://github.com/rany2/edge-tts)
-[![Version](https://img.shields.io/badge/version-2.0.0-2563EB)](plan/)
+[![Version](https://img.shields.io/badge/version-2.0.0-2563EB)](https://github.com/ruY9527/doc2audio-zh-studio/releases)
 [![Windows](https://img.shields.io/badge/Windows-桌面版%20%2F%20绿色便携-0078D4?logo=windows&logoColor=white)](#二windows-桌面版)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#许可证)
-[![Tests](https://img.shields.io/badge/tests-304%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-305%20passed-brightgreen)](tests/)
 
 **把中文 Word / PPT / PDF 文档、纯文本文件，或直接粘贴的文本，转换成连贯自然、不断断续续、可按结构自动停顿的中文 MP3 音频，并同步产出精准字幕。**
 
@@ -39,11 +39,12 @@
 
 - [快速开始](#一快速开始)
 - [Windows 桌面版](#二windows-桌面版)
-  - [1. 直接使用已打包版本](#1-直接使用已打包版本)
-  - [2. 自己构建](#2-自己构建)
-  - [3. 桌面版专属能力](#3-桌面版专属能力)
-  - [4. 数据与日志位置](#4-数据与日志位置)
-  - [5. 无黑框是怎么做到的](#5-无黑框是怎么做到的)
+  - [1. 直接下载安装](#1-直接下载安装推荐给普通用户)
+  - [2. 本地构建产物](#2-本地构建产物)
+  - [3. 自己构建](#3-自己构建)
+  - [4. 桌面版专属能力](#4-桌面版专属能力)
+  - [5. 数据与日志位置](#5-数据与日志位置)
+  - [6. 无黑框是怎么做到的](#6-无黑框是怎么做到的)
 - [核心能力](#三核心能力)
   - [1. 防断断续续](#1-防断断续续本项目最关键的设计)
   - [2. 智能停顿 + 手动停顿](#2-智能停顿--手动停顿)
@@ -102,21 +103,30 @@ python app.py
 
 网页版和桌面版共用同一套后端与前端，区别只在于「谁来开窗口」：桌面版用 pywebview 起一个原生窗口装 WebView2，网页版交给浏览器。
 
-### 1. 直接使用已打包版本
+### 1. 直接下载安装（推荐给普通用户）
 
-拿到打包产物后，两种用法：
+打开 [Releases](https://github.com/ruY9527/doc2audio-zh-studio/releases) 页面，下载最新版本的附件：
+
+| 文件 | 适合谁 | 说明 |
+| :--- | :--- | :--- |
+| `中文语音工坊_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
+| `中文语音工坊_v2.0.0_Win64绿色便携版.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
+
+首次运行 Windows 可能弹「Windows 已保护你的电脑」，点 **更多信息 → 仍要运行**（未做商业代码签名）。
+
+### 2. 本地构建产物
+
+自己跑过构建脚本后，产物同样可以直接用：
 
 | 形态 | 路径 | 用法 |
 | :--- | :--- | :--- |
 | 目录版 | `dist/Doc2AudioStudio/` | 双击里面的 `中文语音工坊.exe`。整个文件夹可以整体拷走 |
 | 绿色便携版 | `dist/中文语音工坊_v2.0.0_Win64绿色便携版.zip` | 解压到任意目录，双击 `中文语音工坊.exe` |
-| 安装包 | `dist/中文语音工坊_v2.0_Setup.exe` | 需本机装有 Inno Setup 才能编出来；安装后出现在开始菜单 |
-
-首次运行 Windows 可能弹「Windows 已保护你的电脑」，点 **更多信息 → 仍要运行**（未做商业代码签名）。
+| 安装包 | `dist/中文语音工坊_v2.0.0_Setup.exe` | 需本机装有 Inno Setup 6 才能编出来；安装后出现在开始菜单 |
 
 > 桌面版不需要安装 Python、不需要装 ffmpeg。ffmpeg 已被打进 `_internal/bin/ffmpeg.exe`。
 
-### 2. 自己构建
+### 3. 自己构建
 
 ```bash
 python -m pip install -r requirements-desktop.txt
@@ -154,7 +164,7 @@ python scripts/verify_build.py
 python desktop_app.py
 ```
 
-### 3. 桌面版专属能力
+### 4. 桌面版专属能力
 
 | 能力 | 说明 |
 | :--- | :--- |
@@ -170,7 +180,7 @@ python desktop_app.py
 | 端口自适应 | 从 18000 起探测 100 个端口，全占则交给系统分配，不跟 `python app.py` 抢 8000 |
 | 优雅退出 | 关窗时取消进行中的任务 → 停 Uvicorn → 清理 `data/tmp` → 释放互斥锁，不留残留进程 |
 
-### 4. 数据与日志位置
+### 5. 数据与日志位置
 
 | 场景 | 数据目录 |
 | :--- | :--- |
@@ -193,7 +203,7 @@ data/
 └── history.json
 ```
 
-### 5. 无黑框是怎么做到的
+### 6. 无黑框是怎么做到的
 
 三个容易漏的点，都在代码里处理了：
 
@@ -374,7 +384,9 @@ data/
 
 ```text
 doc2audio-zh-studio/
-├── .github/workflows/ci.yml       # GitHub Actions：语法检查 / 四版本矩阵测试 / Windows / 联网冒烟
+├── .github/workflows/
+│   ├── ci.yml                     # GitHub Actions：语法检查 / 四版本矩阵测试 / Windows / 联网冒烟
+│   └── release.yml                # 打 v* 标签自动构建并发布安装包与绿色便携版
 ├── plan/                          # 详细设计与开发方案（V1 + V2 + 桌面版）
 ├── assets/                        # 应用图标（app.ico 多尺寸 / app.png 预览），同时接管 /favicon.ico
 ├── bin/                           # 内置 ffmpeg.exe（构建时自动从 imageio-ffmpeg 复制，不入库）
@@ -486,11 +498,11 @@ doc2audio-zh-studio/
 
 ```bash
 # 单元 + 集成（真实合成用例在无网络时自动跳过，不会报红）
-python -m pytest tests -q          # 304 passed
+python -m pytest tests -q          # 305 passed
 
 # 强制跳过 / 强制运行真实合成用例（CI 与离线环境用）
-DOC2AUDIO_LIVE=0 python -m pytest tests -q    # 297 passed, 7 skipped
-DOC2AUDIO_LIVE=1 python -m pytest tests -q    # 304 passed
+DOC2AUDIO_LIVE=0 python -m pytest tests -q    # 298 passed, 7 skipped
+DOC2AUDIO_LIVE=1 python -m pytest tests -q    # 305 passed
 
 # 不联网、不落盘的环境自检（依赖 / ffmpeg / 配置 / 算法 / 接口 / 前端）
 python scripts/ci_check.py         # 11 项全 PASS
@@ -539,6 +551,26 @@ DOC2AUDIO_LIVE=0 python -m pytest tests -q
 ```bash
 python -m pip install -r requirements-dev.txt
 ```
+
+### 自动发布
+
+`.github/workflows/release.yml` 负责出安装包，全程由 GitHub 自己的 `GITHUB_TOKEN` 完成，本地不需要任何 API 凭证：
+
+```bash
+git tag -a v2.0.0 -m "中文语音工坊 · Doc2Audio v2.0.0"
+git push origin v2.0.0
+```
+
+推送 `v*` 形式的标签后，它会依次：
+
+1. 在 `windows-latest` + Python 3.13 上装 `requirements-desktop.txt` 与 `pymupdf`；
+2. 跑 `scripts/ci_check.py` 与全量 `pytest`（`DOC2AUDIO_LIVE=0`，真实合成用例自动跳过）；
+3. `choco install innosetup` 装好 Inno Setup（装不上则只出绿色便携版）；
+4. `python scripts/build_desktop.py` 编出 exe、绿色便携版 ZIP 与安装包；
+5. `python scripts/verify_build.py` 真启 exe 等 `/api/health`（`continue-on-error`，无 GUI 的 runner 上失败不阻塞发布）；
+6. 把 `dist/*绿色便携版.zip` 与 `dist/*_Setup.exe` 作为 Release 附件上传，同时留一份 Actions Artifact（保留 30 天）。
+
+也可以在 Actions 页面手动触发，填入一个已存在的标签名。
 
 
 ---
