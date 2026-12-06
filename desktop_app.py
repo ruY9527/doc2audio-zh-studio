@@ -1,0 +1,652 @@
+"""Windows 桌面端主入口：单实例、无黑框、pywebview 原生窗口、优雅退出。
+
+设计要点（与 ``plan/2026-12-06_windows-desktop-packaging-design.md`` 一致）：
+
+1. **import uvicorn 之前**先修好 ``sys.stdout`` / ``sys.stderr``——PyInstaller
+   的 ``--windowed`` 模式下它们是 ``None``，uvicorn 的日志格式化器会调
+   ``stream.isatty()`` 从而直接 ``AttributeError`` 起不来。
+2. 注入 ``certifi`` 的 CA 包，避免打包后 edge-tts 连微软 WebSocket 报
+   ``SSLCertVerificationError``。
+3. Windows 互斥锁保证单实例；端口从 18000 起探测，绝不与已有服务抢 8000。
+4. ``uvicorn.Config`` 直接接收 ``app`` 对象（不传 ``"backend.main:app"`` 字符串），
+   冻结环境下不做动态 import。
+5. 先显示内联启动过渡页，``/api/health`` 就绪后平滑切到工作台；WebView2 缺失
+   时自动降级为系统默认浏览器。
+6. 窗口关闭 → 取消任务 → 停 Uvicorn → 清 ``data/tmp`` → 释放互斥锁。
+"""
+from __future__ import annotations
+
+import ctypes
+import logging
+import logging.handlers
+import os
+import socket
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+# ---------------------------------------------------------------------------
+# 第 0 步：先确保标准流不是 None（必须在任何第三方日志配置之前）
+# ---------------------------------------------------------------------------
+_LOGGER_NAME = "doc2audio.desktop"
+
+
+def _bootstrap_log_dir() -> Path:
+    """不依赖 backend.config 先算出日志目录，用于最早期的错误记录。"""
+    override = os.environ.get("DOC2AUDIO_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve() / "logs"
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        try:
+            probe = exe_dir / f".probe_{os.getpid()}"
+            probe.write_bytes(b"ok")
+            probe.unlink()
+            return exe_dir / "data" / "logs"
+        except Exception:
+            local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+            return Path(local) / "Doc2AudioStudio" / "data" / "logs"
+    return Path(__file__).resolve().parent / "data" / "logs"
+
+
+class _StreamToLogger:
+    """把 ``print`` / 第三方库对 stdout 的写入转进滚动日志。"""
+
+    def __init__(self, logger: logging.Logger, level: int) -> None:
+        self._logger = logger
+        self._level = level
+        self._buffer = ""
+
+    def write(self, message: str) -> int:
+        if not message:
+            return 0
+        self._buffer += message
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            line = line.rstrip()
+            if line:
+                self._logger.log(self._level, line)
+        return len(message)
+
+    def flush(self) -> None:
+        if self._buffer.strip():
+            self._logger.log(self._level, self._buffer.rstrip())
+        self._buffer = ""
+
+    def isatty(self) -> bool:
+        # uvicorn 的默认 formatter 会问这个；无控制台时必须明确回答 False
+        return False
+
+    def fileno(self) -> int:
+        raise OSError("no console attached")
+
+    @property
+    def encoding(self) -> str:
+        return "utf-8"
+
+    @property
+    def errors(self) -> str:
+        return "replace"
+
+
+def _setup_logging() -> logging.Logger:
+    log_dir = _bootstrap_log_dir()
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        log_dir = Path(os.environ.get("TEMP") or ".") / "Doc2AudioStudio-logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+
+    logger = logging.getLogger(_LOGGER_NAME)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not logger.handlers:
+        handler = logging.handlers.RotatingFileHandler(
+            log_dir / "app.log",
+            maxBytes=2 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        )
+        logger.addHandler(handler)
+
+        # 有真实控制台时同时打到控制台，方便源码态调试
+        if sys.__stdout__ is not None:
+            console = logging.StreamHandler(sys.__stdout__)
+            console.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+            logger.addHandler(console)
+    return logger
+
+
+LOG = _setup_logging()
+
+# 把可能为 None 的标准流换成日志流（uvicorn / 第三方 print 都受益）
+if sys.stdout is None:
+    sys.stdout = _StreamToLogger(LOG, logging.INFO)  # type: ignore[assignment]
+if sys.stderr is None:
+    sys.stderr = _StreamToLogger(LOG, logging.ERROR)  # type: ignore[assignment]
+
+# ---------------------------------------------------------------------------
+# 第 1 步：SSL 证书（必须在 edge_tts / aiohttp 建连之前）
+# ---------------------------------------------------------------------------
+try:
+    import certifi
+
+    _CA_BUNDLE = certifi.where()
+    os.environ.setdefault("SSL_CERT_FILE", _CA_BUNDLE)
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", _CA_BUNDLE)
+    LOG.info("CA bundle: %s", _CA_BUNDLE)
+except Exception as exc:  # pragma: no cover - certifi 一定会随包分发
+    LOG.warning("certifi 不可用：%s", exc)
+
+# ---------------------------------------------------------------------------
+# 第 2 步：项目内模块（此时 config 已能算出冻结态路径）
+# ---------------------------------------------------------------------------
+from backend import config  # noqa: E402
+from backend.main import app as fastapi_app  # noqa: E402
+from backend.task_manager import batch_manager, task_manager  # noqa: E402
+
+MUTEX_NAME = config.DESKTOP_MUTEX_NAME
+WINDOW_TITLE = config.DESKTOP_WINDOW_TITLE
+
+# ---------------------------------------------------------------------------
+# 单实例互斥锁
+# ---------------------------------------------------------------------------
+ERROR_ALREADY_EXISTS = 183
+
+
+class SingleInstance:
+    """Windows 命名互斥锁；非 Windows 平台退化为进程内标记。"""
+
+    def __init__(self, name: str = MUTEX_NAME) -> None:
+        self.name = name
+        self.handle: Optional[int] = None
+        self.already_running = False
+
+    def acquire(self) -> bool:
+        if os.name != "nt":
+            return True
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            self.handle = kernel32.CreateMutexW(None, True, self.name)
+            last_error = kernel32.GetLastError()
+            if last_error == ERROR_ALREADY_EXISTS:
+                self.already_running = True
+                return False
+            return True
+        except Exception as exc:
+            LOG.warning("创建互斥锁失败，按单实例继续：%s", exc)
+            return True
+
+    def release(self) -> None:
+        if os.name != "nt" or not self.handle:
+            return
+        try:
+            ctypes.windll.kernel32.CloseHandle(self.handle)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        self.handle = None
+
+
+def focus_existing_window() -> None:
+    """尝试把已运行的实例窗口拉到前台。"""
+    if os.name != "nt":
+        return
+    try:
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            LOG.info("已置顶运行中的窗口：%s", hwnd)
+    except Exception as exc:
+        LOG.warning("置顶已有窗口失败：%s", exc)
+
+
+def notify(message: str, title: str = "中文语音工坊 · Doc2Audio") -> None:
+    """无控制台时的最简提示（不依赖 pywebview）。"""
+    LOG.info("提示：%s", message)
+    if os.name != "nt":
+        print(message)
+        return
+    try:
+        ctypes.windll.user32.MessageBoxW(None, message, title, 0x40)  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# 端口与 Uvicorn
+# ---------------------------------------------------------------------------
+def find_free_port(
+    base: int = config.DESKTOP_PORT_BASE,
+    tries: int = config.DESKTOP_PORT_TRIES,
+) -> int:
+    """从 ``base`` 起探测首个空闲的 127.0.0.1 端口；全占则交给系统分配。"""
+    for offset in range(tries):
+        port = base + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def start_server(port: int) -> "tuple[Any, threading.Thread]":
+    """后台线程启动 uvicorn；直接传 app 对象，避免冻结态动态 import。"""
+    import uvicorn
+
+    server_config = uvicorn.Config(
+        fastapi_app,
+        host="127.0.0.1",
+        port=port,
+        log_config=None,
+        log_level="info",
+        access_log=False,
+        use_colors=False,
+        lifespan="on",
+    )
+    server = uvicorn.Server(server_config)
+    thread = threading.Thread(target=server.run, name="uvicorn-desktop", daemon=True)
+    thread.start()
+    LOG.info("Uvicorn 已启动：127.0.0.1:%d（线程 %s）", port, thread.name)
+    return server, thread
+
+
+def wait_health(port: int, timeout: float = 20.0) -> bool:
+    """轮询 /api/health，返回是否在超时内就绪。"""
+    import urllib.error
+    import urllib.request
+
+    url = f"http://127.0.0.1:{port}/api/health"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    LOG.info("健康检查通过：%s", url)
+                    return True
+        except Exception:
+            time.sleep(0.15)
+    LOG.error("健康检查超时：%s", url)
+    return False
+
+
+def cleanup_tmp() -> None:
+    """清理临时切片目录（保留目录本身）。"""
+    import shutil
+
+    try:
+        for child in config.TMP_DIR.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                try:
+                    child.unlink()
+                except Exception:
+                    pass
+        LOG.info("已清理临时目录：%s", config.TMP_DIR)
+    except Exception as exc:
+        LOG.warning("清理临时目录失败：%s", exc)
+
+
+def cancel_active_tasks() -> None:
+    """取消所有进行中的单篇与批量任务。"""
+    try:
+        for state in list(getattr(task_manager, "_tasks", {}).values()):
+            if state.status not in ("done", "failed", "cancelled"):
+                task_manager.cancel(state.task_id)
+        for batch in list(getattr(batch_manager, "_batches", {}).values()):
+            if batch.status in ("pending", "running"):
+                batch_manager.cancel(batch.batch_id)
+        LOG.info("已请求取消进行中的任务")
+    except Exception as exc:
+        LOG.warning("取消任务失败：%s", exc)
+
+
+# ---------------------------------------------------------------------------
+# 启动过渡页
+# ---------------------------------------------------------------------------
+SPLASH_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>中文语音工坊 · Doc2Audio</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: #f5f7fa;
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    color: #1f2937; user-select: none; overflow: hidden;
+  }
+  .card {
+    width: 380px; padding: 40px 36px 32px; background: #fff; border-radius: 20px;
+    box-shadow: 0 18px 48px rgba(37, 99, 235, .12), 0 2px 8px rgba(15, 23, 42, .06);
+    text-align: center;
+  }
+  .logo {
+    width: 76px; height: 76px; margin: 0 auto 20px; border-radius: 20px;
+    background: linear-gradient(135deg, #2563eb, #4f8ef7);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 10px 24px rgba(37, 99, 235, .28);
+  }
+  .logo svg { width: 44px; height: 44px; }
+  h1 { margin: 0 0 6px; font-size: 19px; font-weight: 700; letter-spacing: .3px; }
+  .sub { margin: 0 0 26px; font-size: 12.5px; color: #8a94a6; letter-spacing: .4px; }
+  .spinner {
+    width: 30px; height: 30px; margin: 0 auto 16px; border-radius: 50%;
+    border: 3px solid #e3ecfd; border-top-color: #2563eb;
+    animation: spin .85s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #status { font-size: 13px; color: #56617a; min-height: 20px; transition: color .2s; }
+  #status.error { color: #d9534f; }
+  #hint { margin-top: 14px; font-size: 12px; color: #9aa4b6; line-height: 1.7; display: none; }
+  #hint.show { display: block; }
+  .dots::after { content: ''; animation: dots 1.4s steps(4, end) infinite; }
+  @keyframes dots { 0% { content: ''; } 25% { content: '·'; } 50% { content: '··'; } 75% { content: '···'; } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12 8h17l9 9v23a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z"
+              fill="#fff" fill-opacity=".92"/>
+        <path d="M29 8l9 9h-9V8z" fill="#dbeafe"/>
+        <g stroke="#2563eb" stroke-width="2.4" stroke-linecap="round">
+          <path d="M17 24v3"/><path d="M22 20v11"/><path d="M27 23v5"/>
+        </g>
+      </svg>
+    </div>
+    <h1>中文语音工坊 · Doc2Audio</h1>
+    <p class="sub">把文档读成连贯自然的中文音频</p>
+    <div class="spinner"></div>
+    <div id="status">正在初始化语音引擎，请稍候<span class="dots"></span></div>
+    <div id="hint"></div>
+  </div>
+</body>
+</html>
+"""
+
+
+def splash_error_html(message: str) -> str:
+    """启动失败时的兜底页面（替换过渡页内容）。"""
+    safe = (
+        message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    )
+    return SPLASH_HTML.replace(
+        '<div class="spinner"></div>',
+        '<div style="font-size:34px;line-height:1;margin-bottom:14px">⚠️</div>',
+    ).replace(
+        "正在初始化语音引擎，请稍候<span class=\"dots\"></span>",
+        f'<span style="color:#d9534f">{safe}</span>',
+    )
+
+
+# ---------------------------------------------------------------------------
+# JS Bridge：原生「另存为」
+# ---------------------------------------------------------------------------
+class DesktopApi:
+    """暴露给前端的 ``window.pywebview.api``。"""
+
+    def __init__(self) -> None:
+        self._window: Any = None
+
+    def attach(self, window: Any) -> None:
+        self._window = window
+
+    # -- 原生另存为 --------------------------------------------------------
+    def save_file_dialog(self, default_name: str = "", source_rel_path: str = "") -> Dict[str, Any]:
+        """把服务端文件另存到用户选定位置。
+
+        ``source_rel_path`` 接受 ``/api/audio/x.mp3`` 这类相对 URL，也接受
+        ``audio/x.mp3``；无论哪种都会先映射回 ``DATA_DIR`` 并校验未越界。
+        """
+        filename = (default_name or "").strip() or "中文语音工坊_导出"
+        source = self._resolve_source(source_rel_path)
+        if source is None:
+            return {"saved": False, "error": "找不到要保存的文件。"}
+
+        suffix = source.suffix or Path(filename).suffix
+        if suffix and not filename.lower().endswith(suffix.lower()):
+            filename += suffix
+
+        try:
+            from tkinter import filedialog
+
+            root = tkinter.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            target = filedialog.asksaveasfilename(
+                title="另存为",
+                initialfile=filename,
+                defaultextension=suffix,
+                filetypes=[("音频/字幕文件", f"*{suffix}"), ("所有文件", "*.*")],
+            )
+            root.destroy()
+        except Exception as exc:
+            LOG.warning("另存为对话框失败：%s", exc)
+            return {"saved": False, "error": f"无法打开保存对话框：{exc}"}
+
+        if not target:
+            return {"saved": False, "cancelled": True}
+
+        try:
+            import shutil
+
+            shutil.copy2(source, target)
+            LOG.info("另存为成功：%s -> %s", source, target)
+            return {"saved": True, "path": target, "name": Path(target).name}
+        except Exception as exc:
+            LOG.warning("复制文件失败：%s", exc)
+            return {"saved": False, "error": f"保存失败：{exc}"}
+
+    @staticmethod
+    def _resolve_source(rel: str) -> Optional[Path]:
+        raw = (rel or "").strip()
+        if not raw:
+            return None
+        raw = raw.split("?", 1)[0]
+        for prefix in ("/api/audio/", "api/audio/", "/api/subtitles/", "api/subtitles/",
+                       "/api/archives/", "api/archives/"):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):]
+                break
+        from urllib.parse import unquote
+
+        name = Path(unquote(raw)).name
+        if not name:
+            return None
+        for folder in (config.OUTPUT_DIR, config.SUBTITLE_DIR, config.ARCHIVE_DIR):
+            candidate = (folder / name)
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(config.DATA_DIR.resolve())
+            except Exception:
+                continue
+            if resolved.exists() and resolved.is_file():
+                return resolved
+        return None
+
+    # -- 便捷信息 ----------------------------------------------------------
+    def app_info(self) -> Dict[str, Any]:
+        return config.desktop_info()
+
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+def _open_in_browser(url: str) -> None:
+    try:
+        webbrowser.open(url)
+        LOG.info("已在默认浏览器打开：%s", url)
+    except Exception as exc:
+        LOG.error("打开浏览器失败：%s", exc)
+
+
+def _browser_fallback(port: int, server: Any) -> int:
+    """降级路径：等服务就绪后再用系统默认浏览器打开。"""
+    if wait_health(port, timeout=20.0):
+        _open_in_browser(f"http://127.0.0.1:{port}/")
+    else:
+        notify("语音服务启动失败，请查看日志目录：\n" + str(config.LOGS_DIR))
+    return _wait_forever(server)
+
+
+def run_desktop(port: int, server: Any, instance: SingleInstance, thread: Optional[threading.Thread] = None) -> int:
+    """创建 pywebview 窗口；失败则降级为浏览器模式。"""
+    api = DesktopApi()
+    try:
+        import webview
+    except Exception as exc:
+        LOG.warning("pywebview 不可用，降级为浏览器模式：%s", exc)
+        return _browser_fallback(port, server)
+
+    try:
+        window = webview.create_window(
+            WINDOW_TITLE,
+            html=SPLASH_HTML,
+            js_api=api,
+            width=1360,
+            height=880,
+            min_size=(1080, 700),
+            background_color="#f5f7fa",
+            text_select=True,
+        )
+    except Exception as exc:
+        LOG.warning("创建窗口失败，降级为浏览器模式：%s", exc)
+        return _browser_fallback(port, server)
+
+    api.attach(window)
+    main_url = f"http://127.0.0.1:{port}/"
+    closing_state = {"done": False}
+
+    def _switch_to_main() -> None:
+        ok = wait_health(port, timeout=20.0)
+        try:
+            if ok:
+                window.load_url(main_url)
+                LOG.info("已切换到主工作台：%s", main_url)
+            else:
+                window.load_html(
+                    splash_error_html("语音引擎启动超时，请打开日志目录查看详情后重启应用。")
+                )
+        except Exception as exc:
+            LOG.error("切换主界面失败：%s", exc)
+
+    def _on_start() -> None:
+        threading.Thread(target=_switch_to_main, name="health-watch", daemon=True).start()
+
+    def _on_closing() -> None:
+        if closing_state["done"]:
+            return
+        closing_state["done"] = True
+        LOG.info("窗口关闭：开始优雅退出")
+        cancel_active_tasks()
+        try:
+            server.should_exit = True
+        except Exception:
+            pass
+        deadline = time.time() + config.DESKTOP_GRACEFUL_EXIT_SECONDS
+        while time.time() < deadline and not getattr(server, "should_exit", True):
+            time.sleep(0.1)
+        cleanup_tmp()
+        instance.release()
+        LOG.info("已退出")
+
+    try:
+        window.events.closing += _on_closing
+    except Exception as exc:
+        LOG.warning("绑定关闭事件失败：%s", exc)
+
+    try:
+        icon = config.ASSETS_DIR / "app.ico"
+        start_kwargs: Dict[str, Any] = {"debug": False, "private_mode": False}
+        if icon.exists():
+            start_kwargs["icon"] = str(icon)
+        try:
+            webview.start(_on_start, **start_kwargs)
+        except TypeError:
+            # 老版本 pywebview 不接受 icon 参数
+            start_kwargs.pop("icon", None)
+            webview.start(_on_start, **start_kwargs)
+    except Exception as exc:
+        LOG.error("pywebview 启动失败，降级为浏览器模式：%s", exc)
+        return _browser_fallback(port, server)
+
+    # webview 主循环结束
+    _on_closing()
+    try:
+        server.should_exit = True
+    except Exception:
+        pass
+    return 0
+
+
+def _wait_forever(server: Any) -> int:
+    """浏览器降级模式下主线程驻留，直到 Ctrl+C 或服务退出。"""
+    try:
+        while not getattr(server, "should_exit", False):
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def main(argv: Optional[list] = None) -> int:
+    LOG.info("=== 中文语音工坊桌面版启动 ===")
+    LOG.info("版本 %s｜运行模式 %s｜目录 %s", config.VERSION, config.RUN_MODE_LABEL, config.DATA_DIR)
+    LOG.info("资源目录 %s", config.RESOURCE_DIR)
+
+    instance = SingleInstance()
+    if not instance.acquire():
+        LOG.warning("检测到已有实例在运行")
+        focus_existing_window()
+        notify("中文语音工坊已在运行中，请查看已打开的窗口。")
+        return 0
+
+    try:
+        port = find_free_port()
+        LOG.info("选定端口 %d", port)
+        server, thread = start_server(port)
+
+        # 快速自检：服务起来了才开窗口，避免用户看到长时间白屏
+        if not wait_health(port, timeout=20.0):
+            notify(
+                "语音服务启动失败，请查看日志目录：\n" + str(config.LOGS_DIR)
+            )
+            try:
+                server.should_exit = True
+            except Exception:
+                pass
+            cleanup_tmp()
+            return 1
+
+        return run_desktop(port, server, instance, thread)
+    except Exception as exc:
+        LOG.exception("桌面端启动异常：%s", exc)
+        notify(f"启动失败：{exc}\n日志目录：{config.LOGS_DIR}")
+        return 1
+    finally:
+        try:
+            cleanup_tmp()
+        except Exception:
+            pass
+        instance.release()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -181,7 +181,98 @@
       running: false,
     },
     lastInsertPos: 0,
+    // 桌面版
+    desktop: null,
+    desktopReady: false,
   };
+
+  /* ============================================================
+     桌面版能力（pywebview 内可用，浏览器模式自动降级）
+     ============================================================ */
+  const Desktop = {
+    /** 是否运行在 pywebview 桌面壳里 */
+    get shell() {
+      return !!(window.pywebview && window.pywebview.api);
+    },
+    /** 是否具备本地文件定位能力（桌面壳或本地后端） */
+    get local() {
+      return this.shell || /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(location.origin);
+    },
+    api() {
+      return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+    },
+    /** 原生「另存为」；桌面壳内返回保存结果，否则返回 null 表示走普通下载 */
+    async saveAs(url, defaultName) {
+      const api = this.api();
+      if (!api || typeof api.save_file_dialog !== 'function') return null;
+      try {
+        return await api.save_file_dialog(defaultName || '', url || '');
+      } catch (err) {
+        return { saved: false, error: String(err && err.message ? err.message : err) };
+      }
+    },
+    async openFolder(target) {
+      if (!this.local) {
+        toast('该功能仅在桌面版或本地运行时可使用', true);
+        return;
+      }
+      try {
+        const res = await api('/api/desktop/open-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target }),
+        });
+        toast('已打开：' + (res.path || target));
+      } catch (err) {
+        toast('打开目录失败：' + err.message, true);
+      }
+    },
+    async revealFile(category, filename) {
+      if (!filename) return;
+      if (!this.local) {
+        toast('该功能仅在桌面版或本地运行时可使用', true);
+        return;
+      }
+      try {
+        await api('/api/desktop/reveal-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ category, filename }),
+        });
+      } catch (err) {
+        toast('定位失败：' + err.message, true);
+      }
+    },
+  };
+
+  /** 统一的下载处理：桌面壳内先弹原生「另存为」，浏览器模式走 <a download> */
+  async function downloadFile(url, defaultName) {
+    if (!url || url === '#') return;
+    if (Desktop.shell) {
+      const res = await Desktop.saveAs(url, defaultName);
+      if (res && res.saved) {
+        toast('已保存到 ' + (res.path || res.name || defaultName));
+        return;
+      }
+      if (res && res.cancelled) return;
+      if (res && res.error) toast('保存失败：' + res.error, true);
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    if (defaultName) a.setAttribute('download', defaultName);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  /** 桌面壳里的原生「另存为」是不可靠的（用户可能取消），统一走事件委托 */
+  document.addEventListener('click', (ev) => {
+    const el = ev.target.closest('[data-save-url]');
+    if (!el) return;
+    ev.preventDefault();
+    downloadFile(el.dataset.saveUrl, el.dataset.saveName || '');
+  });
 
   /* ---------------- 通用 ---------------- */
   let toastTimer = null;
@@ -1044,8 +1135,17 @@
     $('#playerArea').classList.remove('hidden');
 
     const downloadBtn = $('#downloadBtn');
-    downloadBtn.href = `/api/audio/${encodeURIComponent(result.audio_filename)}?download=1`;
+    const audioUrl = `/api/audio/${encodeURIComponent(result.audio_filename)}?download=1`;
+    downloadBtn.href = audioUrl;
     downloadBtn.setAttribute('download', state.currentFilename);
+    downloadBtn.dataset.saveUrl = audioUrl;
+    downloadBtn.dataset.saveName = state.currentFilename;
+
+    const locateBtn = $('#locateBtn');
+    if (locateBtn) {
+      locateBtn.classList.toggle('hidden', !Desktop.local || !result.audio_filename);
+      locateBtn.onclick = () => Desktop.revealFile('audio', result.audio_filename);
+    }
 
     const voicePart = result.voice_count > 1
       ? `多角色 ${result.voice_count} 位播音员`
@@ -1079,7 +1179,8 @@
     menu.innerHTML = formats
       .map((fmt) => {
         const name = subs[fmt];
-        return `<a class="menu-item" href="/api/subtitles/${encodeURIComponent(name)}?download=1" download>
+        const url = `/api/subtitles/${encodeURIComponent(name)}?download=1`;
+        return `<a class="menu-item" href="${url}" download data-save-url="${url}" data-save-name="${escapeHtml(name)}">
           ${escapeHtml(labelMap[String(fmt).toLowerCase()] || String(fmt).toUpperCase())}
           <span class="menu-sub">.${escapeHtml(fmt)}</span>
         </a>`;
@@ -1165,23 +1266,31 @@
       return;
     }
     area.classList.remove('hidden');
-    $('#zipBtn').href = result.zip_url || '#';
-    $('#zipBtn').classList.toggle('hidden', !result.zip_url);
+    const zipUrl = result.zip_url || '';
+    $('#zipBtn').href = zipUrl || '#';
+    $('#zipBtn').classList.toggle('hidden', !zipUrl);
+    $('#zipBtn').dataset.saveUrl = zipUrl ? `${zipUrl}?download=1` : '';
+    $('#zipBtn').dataset.saveName = result.zip_filename || '';
     list.innerHTML = '';
     chapters.forEach((ch) => {
       const row = document.createElement('div');
       row.className = 'chapter-item';
       const subs = ch.subtitles || {};
       const subLinks = Object.keys(subs)
-        .map((fmt) => `<a class="link-btn" href="/api/subtitles/${encodeURIComponent(subs[fmt])}?download=1" download>${fmt.toUpperCase()}</a>`)
+        .map((fmt) => {
+          const url = `/api/subtitles/${encodeURIComponent(subs[fmt])}?download=1`;
+          return `<a class="link-btn" href="${url}" download data-save-url="${url}" data-save-name="${escapeHtml(subs[fmt])}">${fmt.toUpperCase()}</a>`;
+        })
         .join(' ');
+      const audioUrl = `/api/audio/${encodeURIComponent(ch.audio_filename)}?download=1`;
       row.innerHTML = `
         <span class="chapter-index">${ch.index}</span>
         <span class="chapter-name" title="${escapeHtml(ch.title || '')}">${escapeHtml(ch.filename || ch.title || '')}</span>
         <span class="chapter-dur">${escapeHtml(ch.duration_label || '')}</span>
         <span class="chapter-ops">
           <button class="link-btn" type="button" data-act="play">试听</button>
-          <a class="link-btn" href="/api/audio/${encodeURIComponent(ch.audio_filename)}?download=1" download>下载</a>
+          <a class="link-btn" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(ch.filename || '')}">下载</a>
+          <button class="link-btn" type="button" data-act="locate" title="在资源管理器中定位">📂 定位</button>
           ${subLinks}
         </span>`;
       row.querySelector('[data-act="play"]').addEventListener('click', () => {
@@ -1191,8 +1300,14 @@
         player.src = `/api/audio/${encodeURIComponent(ch.audio_filename)}?t=${Date.now()}`;
         player.load();
         player.play().catch(() => toast('播放失败，请重试', true));
-        $('#downloadBtn').href = `/api/audio/${encodeURIComponent(ch.audio_filename)}?download=1`;
-        $('#downloadBtn').setAttribute('download', ch.filename);
+        const dl = $('#downloadBtn');
+        dl.href = audioUrl;
+        dl.setAttribute('download', ch.filename);
+        dl.dataset.saveUrl = audioUrl;
+        dl.dataset.saveName = ch.filename;
+      });
+      row.querySelector('[data-act="locate"]').addEventListener('click', () => {
+        Desktop.revealFile('audio', ch.audio_filename);
       });
       list.appendChild(row);
     });
@@ -1331,10 +1446,13 @@
       const cls = STATUS_CLASS[it.status] || '';
       const ops = [];
       if (it.status === 'done') {
+        const audioUrl = `/api/audio/${encodeURIComponent(it.audioFilename)}?download=1`;
         ops.push(`<button class="link-btn" type="button" data-act="play" data-idx="${idx}">试听</button>`);
-        ops.push(`<a class="link-btn" href="/api/audio/${encodeURIComponent(it.audioFilename)}?download=1" download>下载</a>`);
+        ops.push(`<a class="link-btn" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(it.audioFilename || '')}">下载</a>`);
+        ops.push(`<button class="link-btn" type="button" data-act="locate" data-idx="${idx}" title="在资源管理器中定位">📂</button>`);
         if (it.subtitles && it.subtitles.srt) {
-          ops.push(`<a class="link-btn" href="/api/subtitles/${encodeURIComponent(it.subtitles.srt)}?download=1" download>字幕</a>`);
+          const subUrl = `/api/subtitles/${encodeURIComponent(it.subtitles.srt)}?download=1`;
+          ops.push(`<a class="link-btn" href="${subUrl}" download data-save-url="${subUrl}" data-save-name="${escapeHtml(it.subtitles.srt)}">字幕</a>`);
         }
       }
       if (it.status === 'failed') {
@@ -1375,6 +1493,8 @@
           player.play().catch(() => toast('播放失败，请重试', true));
         } else if (btn.dataset.act === 'retry') {
           batchRetry(item);
+        } else if (btn.dataset.act === 'locate') {
+          Desktop.revealFile('audio', item.audioFilename);
         } else if (btn.dataset.act === 'remove') {
           state.batch.items.splice(idx, 1);
           renderBatchTable();
@@ -1567,15 +1687,22 @@
       const genderClass = rec.gender_label === '男声' ? 'male' : '';
       const subLinks = rec.subtitles
         ? Object.keys(rec.subtitles)
-            .map((fmt) => `<a class="btn btn-chip" href="/api/subtitles/${encodeURIComponent(rec.subtitles[fmt])}?download=1" download>${fmt.toUpperCase()}</a>`)
+            .map((fmt) => {
+              const url = `/api/subtitles/${encodeURIComponent(rec.subtitles[fmt])}?download=1`;
+              return `<a class="btn btn-chip" href="${url}" download data-save-url="${url}" data-save-name="${escapeHtml(rec.subtitles[fmt])}">${fmt.toUpperCase()}</a>`;
+            })
             .join('')
         : '';
       const zipLink = rec.zip_filename
-        ? `<a class="btn btn-chip" href="/api/archives/${encodeURIComponent(rec.zip_filename)}?download=1" download>ZIP</a>`
+        ? (() => {
+            const url = `/api/archives/${encodeURIComponent(rec.zip_filename)}?download=1`;
+            return `<a class="btn btn-chip" href="${url}" download data-save-url="${url}" data-save-name="${escapeHtml(rec.zip_filename)}">ZIP</a>`;
+          })()
         : '';
       const voicePart = rec.voice_count > 1
         ? `多角色 ${rec.voice_count} 位`
         : `${escapeHtml(rec.voice_name || '')} · ${escapeHtml(rec.gender_label || '')}`;
+      const audioUrl = `/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1`;
       item.innerHTML = `
         <div class="history-top">
           <div>
@@ -1589,12 +1716,14 @@
         </div>
         <div class="history-actions">
           <button class="btn btn-chip" data-action="play" type="button">试听</button>
-          <a class="btn btn-chip" href="/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1" download>下载</a>
+          <a class="btn btn-chip" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(rec.filename || '')}">下载</a>
+          <button class="btn btn-chip" data-action="locate" type="button" title="在资源管理器中定位">📂 定位</button>
           ${subLinks}${zipLink}
           <button class="btn btn-chip" data-action="load" type="button">载入原文</button>
           <button class="btn btn-chip danger-text" data-action="delete" type="button">删除</button>
         </div>`;
       item.querySelector('[data-action="play"]').addEventListener('click', () => playHistory(rec));
+      item.querySelector('[data-action="locate"]').addEventListener('click', () => Desktop.revealFile('audio', rec.audio_filename));
       item.querySelector('[data-action="load"]').addEventListener('click', () => loadHistoryText(rec));
       item.querySelector('[data-action="delete"]').addEventListener('click', () => deleteHistory(rec));
       list.appendChild(item);
@@ -1700,7 +1829,74 @@
     loadVoices();
     loadHistory();
     updateStats();
+    initDesktop();
   }
+
+  /* ============================================================
+     桌面版初始化：版本徽标 / 输出目录 / 关于弹窗
+     ============================================================ */
+  async function initDesktop() {
+    try {
+      const info = await api('/api/desktop/info');
+      state.desktop = info;
+      state.desktopReady = true;
+      applyDesktopInfo(info);
+    } catch (err) {
+      // 老版本后端或纯静态托管：静默降级为网页模式
+      $('#versionBadge').textContent = 'v2.0';
+    }
+    document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
+  }
+
+  function applyDesktopInfo(info) {
+    const isDesktop = !!info.frozen || Desktop.shell;
+    const badge = $('#versionBadge');
+    badge.textContent = isDesktop ? `v${info.app_version || '2.0'} 桌面版` : `v${info.app_version || '2.0'}`;
+    badge.title = isDesktop ? 'Windows 桌面版' : '网页版';
+
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.0.0'}`;
+    $('#aboutRunMode').textContent = info.run_mode_label || info.run_mode || '';
+    $('#aboutDataDir').textContent = info.data_dir || '—';
+    $('#aboutDataDir').title = info.data_dir || '';
+    $('#aboutOutputDir').textContent = info.output_dir || '—';
+    $('#aboutOutputDir').title = info.output_dir || '';
+    const ff = info.bundled_ffmpeg_exists
+      ? '内置 ffmpeg（' + (info.bundled_ffmpeg || '') + '）'
+      : `${info.ffmpeg_ok ? '可用' : '不可用'} · ${info.ffmpeg_source || ''}`;
+    $('#aboutFfmpeg').textContent = ff;
+    $('#aboutDoc').textContent = info.doc_supported
+      ? `支持（${info.doc_engine || '未知引擎'}）`
+      : '不支持（需另存为 .docx）';
+
+    // 只有本地后端才能打开目录
+    const local = Desktop.local;
+    ['#openFolderBtn', '#aboutOpenLogs', '#aboutOpenData'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.classList.toggle('hidden', !local && sel === '#openFolderBtn');
+    });
+  }
+
+  function openAbout() {
+    $('#aboutMask').classList.remove('hidden');
+    $('#aboutModal').classList.remove('hidden');
+  }
+  function closeAbout() {
+    $('#aboutMask').classList.add('hidden');
+    $('#aboutModal').classList.add('hidden');
+  }
+
+  $('#aboutBtn').addEventListener('click', openAbout);
+  $('#closeAbout').addEventListener('click', closeAbout);
+  $('#aboutMask').addEventListener('click', closeAbout);
+  $('#openFolderBtn').addEventListener('click', () => Desktop.openFolder('outputs'));
+  $('#aboutOpenLogs').addEventListener('click', () => Desktop.openFolder('logs'));
+  $('#aboutOpenData').addEventListener('click', () => Desktop.openFolder('data'));
+
+  // 桌面壳就绪后再刷新一次（pywebview 注入 api 的时机晚于首次 render）
+  window.addEventListener('pywebviewready', () => {
+    document.documentElement.classList.add('is-desktop-shell');
+    initDesktop();
+  });
 
   init();
 })();

@@ -9,7 +9,9 @@ V1.0 完全一致，仍返回 ``(audio, stats)``。
 """
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 import wave
 import warnings
 from pathlib import Path
@@ -19,29 +21,68 @@ from . import config
 from .text_processor import Segment
 
 _FFMPEG_READY = False
+_FFMPEG_PATH: Optional[str] = None
+_FFMPEG_SOURCE = "imageio-ffmpeg"
 
 #: 句子级事件合并时使用的句末标点
 _SENTENCE_END = "。！？!?…；;"
 
+#: Windows 无黑框运行时的子进程标志。``--windowed`` 打包后每一处
+#: subprocess 调用若不带上它，都会闪一下黑色 cmd 窗口。
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+
+def no_window_kwargs() -> Dict[str, Any]:
+    """返回抑制黑框的 subprocess 关键字参数（非 Windows 平台为空）。"""
+    if os.name == "nt":
+        return {"creationflags": CREATE_NO_WINDOW}
+    return {}
+
+
+def run_hidden(cmd: Sequence[str], **kwargs: Any) -> "subprocess.CompletedProcess":
+    """执行外部命令且不弹黑框；``kwargs`` 里显式给出的同名参数优先。"""
+    merged = no_window_kwargs()
+    merged.update(kwargs)
+    return subprocess.run(list(cmd), **merged)
+
 
 def ensure_ffmpeg() -> str:
-    """把 pydub 指向 imageio-ffmpeg 自带的 ffmpeg，返回可执行文件路径。"""
-    global _FFMPEG_READY
+    """定位 ffmpeg 可执行文件并绑定给 pydub，返回其路径。
+
+    优先使用随应用分发的 ``RESOURCE_DIR/bin/ffmpeg.exe``（打包脚本会把
+    imageio-ffmpeg 的二进制精确拷进去），缺失时回退到 imageio-ffmpeg 自带副本。
+    """
+    global _FFMPEG_READY, _FFMPEG_PATH, _FFMPEG_SOURCE
     with warnings.catch_warnings():
         # pydub 在 import 时会警告找不到系统 ffmpeg，这里显式绑定无需理会
         warnings.simplefilter("ignore", RuntimeWarning)
         from pydub import AudioSegment
 
-    import imageio_ffmpeg
+    bundled = config.BUNDLED_FFMPEG
+    if bundled.exists():
+        exe = str(bundled)
+        source = "bundled"
+    else:
+        import imageio_ffmpeg
 
-    exe = imageio_ffmpeg.get_ffmpeg_exe()
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        source = "imageio-ffmpeg"
+
     AudioSegment.converter = exe
     AudioSegment.ffmpeg = exe
     # imageio-ffmpeg 只提供 ffmpeg，没有 ffprobe；所有读取都显式传 format，
     # 因此把 ffprobe 也指向 ffmpeg 以避免 pydub 走 mediainfo 探测分支。
     AudioSegment.ffprobe = exe
     _FFMPEG_READY = True
+    _FFMPEG_PATH = exe
+    _FFMPEG_SOURCE = source
     return exe
+
+
+def ffmpeg_source() -> str:
+    """返回当前 ffmpeg 来源标识：``bundled`` / ``imageio-ffmpeg``。"""
+    ensure_ffmpeg()
+    return _FFMPEG_SOURCE
 
 
 def _audio_segment_cls():
@@ -71,7 +112,7 @@ def _decode_pcm(path: Path, frame_rate: int = 24000) -> bytes:
         "-ar", str(frame_rate),
         "pipe:1",
     ]
-    proc = subprocess.run(cmd, capture_output=True, check=False)
+    proc = run_hidden(cmd, capture_output=True, check=False)
     if proc.returncode != 0 or not proc.stdout:
         detail = proc.stderr.decode("utf-8", errors="replace").strip()
         raise AudioDecodeError(f"音频解码失败：{detail or '未知错误'}")
@@ -302,9 +343,44 @@ def build_track(
 
 
 def export_mp3(audio, dest: Path, bitrate: str = config.MP3_BITRATE) -> Path:
+    """把 PCM 音频编码为 MP3。
+
+    刻意不调用 ``AudioSegment.export()``：pydub 内部用裸 ``subprocess.Popen``
+    起 ffmpeg，在 ``--windowed`` 桌面程序里每导出一次就闪一个黑框。这里自己
+    走 ``run_hidden``，统一带上 ``CREATE_NO_WINDOW``。
+    """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    audio.export(str(dest), format="mp3", bitrate=bitrate)
+    exe = ensure_ffmpeg()
+
+    pcm = audio.set_frame_rate(24000).set_channels(1).set_sample_width(2).raw_data
+    cmd = [
+        exe,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-y",
+        "-f", "s16le",
+        "-acodec", "pcm_s16le",
+        "-ac", "1",
+        "-ar", "24000",
+        "-i", "pipe:0",
+        "-codec:a", "libmp3lame",
+        "-b:a", bitrate,
+        "-f", "mp3",
+        str(dest),
+    ]
+    proc = run_hidden(cmd, input=pcm, capture_output=True, check=False)
+    if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        # 兜底：若内置 ffmpeg 缺 libmp3lame，退回 pydub（功能优先于黑框）
+        try:
+            audio.export(str(dest), format="mp3", bitrate=bitrate)
+            if dest.exists() and dest.stat().st_size > 0:
+                return dest
+        except Exception:
+            pass
+        raise AudioDecodeError(f"MP3 导出失败：{detail or '未知错误'}")
     return dest
 
 

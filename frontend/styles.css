@@ -1081,6 +1081,159 @@ input[type="range"]::-moz-range-thumb {
   .batch-table .col-type, .batch-table .col-chars { display: none; }
 }
 
+/* ============================================================
+   桌面版专属组件：版本徽标 / 关于弹窗
+   ============================================================ */
+.version-badge {
+  display: inline-block;
+  margin-left: 7px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eef4ff;
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .2px;
+  vertical-align: 2px;
+  border: 1px solid #d8e4ff;
+}
+
+html.is-desktop-shell .version-badge {
+  background: #e7f6ee;
+  color: #0f7a45;
+  border-color: #c6e9d6;
+}
+
+/* 网页模式下隐藏桌面专属按钮由 JS 控制，这里兜底 */
+.desktop-only.hidden { display: none !important; }
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, .38);
+  backdrop-filter: blur(2px);
+  z-index: 60;
+  animation: fadeIn .16s ease-out;
+}
+
+.modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100vw - 32px));
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, .22);
+  z-index: 61;
+  overflow: hidden;
+  animation: modalIn .18s ease-out;
+}
+
+@keyframes modalIn {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(.97); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid #eef2f7;
+}
+
+.modal-head h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.modal-body { padding: 16px 18px 18px; }
+
+.about-head {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding-bottom: 14px;
+  border-bottom: 1px dashed #e8eef6;
+}
+
+.about-logo {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, .22);
+  flex: none;
+}
+
+.about-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.about-version {
+  margin: 4px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.about-mode {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 10.5px;
+}
+
+.about-list {
+  margin: 14px 0 0;
+  display: grid;
+  gap: 9px;
+}
+
+.about-list > div {
+  display: grid;
+  grid-template-columns: 74px 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.about-list dt {
+  font-size: 12px;
+  color: var(--text-mute);
+  padding-top: 1px;
+}
+
+.about-list dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+  line-height: 1.55;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.about-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #f1f5f9;
+}
+
+/* ---- 分章 / 批量 / 历史里的「定位」按钮更紧凑 ---- */
+.chapter-ops .link-btn,
+.batch-ops .link-btn {
+  white-space: nowrap;
+}
+
+#locateBtn { white-space: nowrap; }
+
 @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
 
 /* ---------------- 响应式 ---------------- */

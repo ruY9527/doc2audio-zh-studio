@@ -6,7 +6,11 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
+# 注意：这里用 build/* 而不是 build/，否则 build/ 整个被排除后
+# 下面的 !build/doc2audio.spec 否定规则无法生效（git 的父目录优先规则）。
+build/*
+build/work/
+build/doc2audio/
 develop-eggs/
 dist/
 downloads/
@@ -58,6 +62,7 @@ data/outputs/*
 data/subtitles/*
 data/archives/*
 data/tmp/*
+data/logs/*
 data/history.json
 
 # 目录本身保留
@@ -66,6 +71,7 @@ data/history.json
 !data/subtitles/.gitkeep
 !data/archives/.gitkeep
 !data/tmp/.gitkeep
+!data/logs/.gitkeep
 
 # 服务运行日志
 run.log
@@ -85,6 +91,32 @@ _leak.py
 _sil.py
 smoke_*.mp3
 *.tmp
+
+# ---------------------------------------------------------------
+# 桌面版打包产物
+# ---------------------------------------------------------------
+# 内置 ffmpeg 是 100MB 二进制，由 scripts/build_desktop.py 自动从
+# imageio-ffmpeg 复制，不入库。目录本身保留。
+bin/*
+!bin/.gitkeep
+
+# PyInstaller 中间产物
+build/work/
+build/doc2audio/
+build/*.toc
+build/*.pkg
+build_log.txt
+
+# build/ 下这两个是打包配置源文件，必须入库（覆盖上面的通用 build/ 规则）
+!build/doc2audio.spec
+!build/installer.iss
+
+# 最终产物（可执行文件、便携版 ZIP、安装包）
+dist/
+
+# 图标是设计资产，必须入库
+!assets/app.ico
+!assets/app.png
 
 # ---------------------------------------------------------------
 # 编辑器 / 操作系统

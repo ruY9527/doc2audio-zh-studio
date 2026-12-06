@@ -22,6 +22,7 @@ from backend.audio_merger import (  # noqa: E402
     duration_ms,
     ensure_ffmpeg,
     export_mp3,
+    ffmpeg_source,
     load_audio,
     make_silence,
     trim_silence,
@@ -107,12 +108,18 @@ class TestFFmpegBinding:
         assert exe
         assert Path(exe).exists()
 
-    def test_pydub_converter_is_imageio_path(self):
-        ensure_ffmpeg()
+    def test_pydub_converter_is_bound_to_real_ffmpeg(self):
+        """pydub 的 converter 必须指向一个真实存在的 ffmpeg。
+
+        V3 起优先使用随应用分发的 ``bin/ffmpeg.exe``，缺失才回退
+        imageio-ffmpeg 自带副本，所以这里只断言「存在且来源已知」。
+        """
+        exe = ensure_ffmpeg()
         from pydub import AudioSegment
 
-        assert "imageio_ffmpeg" in AudioSegment.converter
+        assert AudioSegment.converter == exe
         assert Path(AudioSegment.converter).exists()
+        assert ffmpeg_source() in ("bundled", "imageio-ffmpeg")
 
 
 class TestAudioMerge:

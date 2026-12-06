@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import os
+import subprocess
 import threading
 import uuid
 from pathlib import Path
@@ -22,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import config, subtitle_generator
-from .audio_merger import ensure_ffmpeg
+from .audio_merger import ensure_ffmpeg, ffmpeg_source, no_window_kwargs, run_hidden
 from .doc_parser import (
     FILE_TYPE_LABELS,
     SUPPORTED_EXTENSIONS,
@@ -297,6 +299,12 @@ async def app_js() -> FileResponse:
 
 @app.get("/favicon.ico")
 async def favicon() -> Response:
+    icon = config.ASSETS_DIR / "app.ico"
+    if icon.exists():
+        return FileResponse(icon, media_type="image/x-icon")
+    png = config.ASSETS_DIR / "app.png"
+    if png.exists():
+        return FileResponse(png, media_type="image/png")
     return Response(status_code=204)
 
 
@@ -307,9 +315,11 @@ async def favicon() -> Response:
 async def health() -> Dict[str, Any]:
     ffmpeg_path = None
     ffmpeg_ok = False
+    ffmpeg_src = "unknown"
     try:
         ffmpeg_path = ensure_ffmpeg()
         ffmpeg_ok = bool(ffmpeg_path and Path(ffmpeg_path).exists())
+        ffmpeg_src = ffmpeg_source()
     except Exception:
         ffmpeg_ok = False
 
@@ -318,12 +328,13 @@ async def health() -> Dict[str, Any]:
         "status": "ok" if ffmpeg_ok else "degraded",
         "service": "doc2audio-zh-studio",
         "version": config.VERSION,
+        "desktop": config.desktop_info(),
         "tts": {
             "engine": "edge-tts",
             "online": True,
             "voice_count": len(config.VOICES),
         },
-        "ffmpeg": {"ok": ffmpeg_ok, "path": ffmpeg_path, "source": "imageio-ffmpeg"},
+        "ffmpeg": {"ok": ffmpeg_ok, "path": ffmpeg_path, "source": ffmpeg_src},
         "doc_parser": {
             "docx": True,
             "txt": True,
@@ -934,6 +945,137 @@ async def history_delete(record_id: str) -> Dict[str, Any]:
     if not ok:
         raise HTTPException(status_code=404, detail="历史记录不存在。")
     return {"deleted": True, "id": record_id}
+
+
+# ---------------------------------------------------------------------------
+# 桌面端辅助（本地目录打开 / 文件定位）
+# ---------------------------------------------------------------------------
+_DESKTOP_FOLDERS = {
+    "outputs": "OUTPUT_DIR",
+    "subtitles": "SUBTITLE_DIR",
+    "archives": "ARCHIVE_DIR",
+    "data": "DATA_DIR",
+    "logs": "LOGS_DIR",
+}
+
+_DESKTOP_CATEGORIES = {
+    "audio": "OUTPUT_DIR",
+    "subtitle": "SUBTITLE_DIR",
+    "archive": "ARCHIVE_DIR",
+}
+
+
+def _resolve_inside_data(candidate: Path) -> Optional[Path]:
+    """把候选路径解析为绝对路径，并确认它确实落在 BASE_DIR 之内。
+
+    安全边界用 ``DATA_DIR`` 与 ``RESOURCE_DIR`` 的共同父目录，这样源码态
+    （data 在项目内）和安装态（data 在 %LOCALAPPDATA%）都能覆盖，而任何
+    ``..`` 穿越、盘符跳转、UNC 路径都会被拒掉。
+    """
+    try:
+        resolved = candidate.expanduser().resolve()
+    except Exception:
+        return None
+    allowed_roots = []
+    for root in (config.DATA_DIR, config.RESOURCE_DIR):
+        try:
+            allowed_roots.append(root.resolve())
+        except Exception:
+            continue
+    for root in allowed_roots:
+        try:
+            resolved.relative_to(root)
+            return resolved
+        except ValueError:
+            continue
+    return None
+
+
+@app.get("/api/desktop/info")
+async def desktop_info() -> Dict[str, Any]:
+    info = config.desktop_info()
+    try:
+        ffmpeg_path = ensure_ffmpeg()
+        ffmpeg_ok = bool(ffmpeg_path and Path(ffmpeg_path).exists())
+        source = ffmpeg_source()
+    except Exception:
+        ffmpeg_path = None
+        ffmpeg_ok = False
+        source = "unknown"
+    doc_backend = detect_doc_backend()
+    info.update(
+        {
+            "ffmpeg_ok": ffmpeg_ok,
+            "ffmpeg_path": ffmpeg_path,
+            "ffmpeg_source": source,
+            "doc_supported": doc_backend["available"],
+            "doc_engine": doc_backend["engine"],
+            "folders": {key: str(getattr(config, attr)) for key, attr in _DESKTOP_FOLDERS.items()},
+        }
+    )
+    return info
+
+
+@app.post("/api/desktop/open-folder")
+async def desktop_open_folder(payload: Dict[str, Any]) -> Dict[str, Any]:
+    target = str(payload.get("target") or "outputs").strip().lower()
+    attr = _DESKTOP_FOLDERS.get(target)
+    if attr is None:
+        raise HTTPException(status_code=400, detail="未知的目标目录。")
+    folder = getattr(config, attr)
+    resolved = _resolve_inside_data(Path(folder))
+    if resolved is None:
+        raise HTTPException(status_code=400, detail="目标目录不合法。")
+    try:
+        resolved.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"无法创建目录：{exc}") from exc
+
+    if os.name != "nt":
+        raise HTTPException(status_code=400, detail="该功能仅在 Windows 桌面版可用。")
+    try:
+        if target == "data":
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+        else:
+            run_hidden(["explorer", str(resolved)])
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"无法打开目录：{exc}") from exc
+    return {"opened": True, "target": target, "path": str(resolved)}
+
+
+@app.post("/api/desktop/reveal-file")
+async def desktop_reveal_file(payload: Dict[str, Any]) -> Dict[str, Any]:
+    category = str(payload.get("category") or "audio").strip().lower()
+    filename = str(payload.get("filename") or "").strip()
+    attr = _DESKTOP_CATEGORIES.get(category)
+    if attr is None:
+        raise HTTPException(status_code=400, detail="未知的文件类别。")
+    if not filename:
+        raise HTTPException(status_code=400, detail="缺少文件名。")
+
+    base = getattr(config, attr)
+    path = _safe_child(base, filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="文件不存在或路径不合法。")
+    resolved = _resolve_inside_data(path)
+    if resolved is None:
+        raise HTTPException(status_code=400, detail="目标路径不在允许的数据目录内。")
+
+    if os.name != "nt":
+        raise HTTPException(status_code=400, detail="该功能仅在 Windows 桌面版可用。")
+    try:
+        quoted = str(resolved).replace('"', "")
+        subprocess.Popen(  # noqa: S603 - 参数已固定，路径已校验
+            f'explorer /select,"{quoted}"',
+            shell=False,
+            **no_window_kwargs(),
+        )
+    except Exception:
+        try:
+            run_hidden(["explorer", f"/select,{resolved}"])
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"无法定位文件：{exc}") from exc
+    return {"revealed": True, "category": category, "path": str(resolved)}
 
 
 # ---------------------------------------------------------------------------

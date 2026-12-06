@@ -1,22 +1,84 @@
-"""全局配置：路径、播音员清单、停顿节奏预设、指令标签参数（V2.0）。"""
+"""全局配置：路径、播音员清单、停顿节奏预设、指令标签参数（V2.0 + 桌面版）。
+
+路径分两层：
+
+- ``RESOURCE_DIR``：只读资源目录（前端、图标、内置 ffmpeg）。打包态指向
+  PyInstaller 解包目录 ``sys._MEIPASS``，源码态指向项目根。
+- ``DATA_DIR``：可写用户数据目录（历史记录、成品音频、字幕、日志）。桌面版
+  优先放在 exe 同级的 ``data/``（绿色便携），安装目录不可写时回退到
+  ``%LOCALAPPDATA%\\Doc2AudioStudio\\data``，也支持 ``DOC2AUDIO_DATA_DIR`` 覆盖。
+"""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 # ----------------------------------------------------------------------------
-# 路径
+# 运行态标识
 # ----------------------------------------------------------------------------
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+VERSION = "2.0.0"
+APP_VERSION = VERSION
+
+# ----------------------------------------------------------------------------
+# 只读资源目录
+# ----------------------------------------------------------------------------
+if IS_FROZEN:
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+else:
+    RESOURCE_DIR = Path(__file__).resolve().parent.parent
+
+BASE_DIR = RESOURCE_DIR
+FRONTEND_DIR = RESOURCE_DIR / "frontend"
+ASSETS_DIR = RESOURCE_DIR / "assets"
+BIN_DIR = RESOURCE_DIR / "bin"
+
+#: 内置 ffmpeg 的期望位置（打包脚本会把 imageio-ffmpeg 的二进制拷到这里）
+BUNDLED_FFMPEG = BIN_DIR / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+
+# ----------------------------------------------------------------------------
+# 可写数据目录
+# ----------------------------------------------------------------------------
+def _dir_writable(path: Path) -> bool:
+    """真实探测目录是否可写（安装到 Program Files 时会被 UAC 拦下）。"""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".write_probe_{os.getpid()}"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_data_dir() -> "tuple[Path, str]":
+    """返回 ``(数据目录, 运行模式)``，运行模式取 portable / installed / dev。"""
+    override = os.environ.get("DOC2AUDIO_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve(), "portable"
+
+    if not IS_FROZEN:
+        return BASE_DIR / "data", "dev"
+
+    exe_dir = Path(sys.executable).resolve().parent
+    if _dir_writable(exe_dir):
+        return exe_dir / "data", "portable"
+
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / "Doc2AudioStudio" / "data", "installed"
+
+
+DATA_DIR, RUN_MODE = _resolve_data_dir()
+
 PREVIEW_DIR = DATA_DIR / "previews"
 OUTPUT_DIR = DATA_DIR / "outputs"
 TMP_DIR = DATA_DIR / "tmp"
 SUBTITLE_DIR = DATA_DIR / "subtitles"
 ARCHIVE_DIR = DATA_DIR / "archives"
+LOGS_DIR = DATA_DIR / "logs"
 HISTORY_FILE = DATA_DIR / "history.json"
-FRONTEND_DIR = BASE_DIR / "frontend"
 
 for _p in (
     DATA_DIR,
@@ -25,14 +87,18 @@ for _p in (
     TMP_DIR,
     SUBTITLE_DIR,
     ARCHIVE_DIR,
+    LOGS_DIR,
     HISTORY_FILE.parent,
 ):
-    _p.mkdir(parents=True, exist_ok=True)
+    try:
+        _p.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        # 目录实在建不出来时不要 import 期直接崩掉，交给运行期报错
+        pass
 
 # ----------------------------------------------------------------------------
 # 服务
 # ----------------------------------------------------------------------------
-VERSION = "2.0.0"
 HOST = os.environ.get("DOC2AUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DOC2AUDIO_PORT", "8000"))
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20MB
@@ -415,3 +481,41 @@ def clamp_slide_pause(value: Any) -> int:
     except (TypeError, ValueError):
         val = DEFAULT_SLIDE_PAUSE_MS
     return max(lo, min(hi, val))
+
+
+# ----------------------------------------------------------------------------
+# 桌面版 / 运行模式
+# ----------------------------------------------------------------------------
+DESKTOP_MUTEX_NAME = "Local\\Doc2AudioZHStudio_SingleInstance_Mutex"
+DESKTOP_WINDOW_TITLE = "中文语音工坊 · Doc2Audio"
+DESKTOP_PORT_BASE = 18000
+DESKTOP_PORT_TRIES = 100
+DESKTOP_GRACEFUL_EXIT_SECONDS = 3.0
+
+RUN_MODE_LABELS: Dict[str, str] = {
+    "portable": "绿色便携版",
+    "installed": "安装版",
+    "dev": "开发模式",
+}
+RUN_MODE_LABEL = RUN_MODE_LABELS.get(RUN_MODE, RUN_MODE)
+
+
+def desktop_info() -> Dict[str, Any]:
+    """汇总桌面/托管信息，供 ``/api/health`` 与 ``/api/desktop/info`` 使用。"""
+    return {
+        "version": VERSION,
+        "app_version": APP_VERSION,
+        "frozen": IS_FROZEN,
+        "run_mode": RUN_MODE,
+        "run_mode_label": RUN_MODE_LABEL,
+        "resource_dir": str(RESOURCE_DIR),
+        "data_dir": str(DATA_DIR),
+        "output_dir": str(OUTPUT_DIR),
+        "subtitle_dir": str(SUBTITLE_DIR),
+        "archive_dir": str(ARCHIVE_DIR),
+        "logs_dir": str(LOGS_DIR),
+        "tmp_dir": str(TMP_DIR),
+        "history_file": str(HISTORY_FILE),
+        "bundled_ffmpeg": str(BUNDLED_FFMPEG),
+        "bundled_ffmpeg_exists": BUNDLED_FFMPEG.exists(),
+    }

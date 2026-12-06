@@ -252,6 +252,13 @@ def _convert_doc_with_soffice(src: Path, out_dir: Path) -> Optional[Path]:
     if not soffice:
         return None
     try:
+        from .audio_merger import no_window_kwargs
+
+        extra = no_window_kwargs()
+    except Exception:  # pragma: no cover - 极端环境下的降级
+        extra = {}
+
+    try:
         proc = subprocess.run(
             [
                 soffice,
@@ -266,6 +273,7 @@ def _convert_doc_with_soffice(src: Path, out_dir: Path) -> Optional[Path]:
             capture_output=True,
             timeout=120,
             check=False,
+            **extra,
         )
         candidate = out_dir / f"{src.stem}.docx"
         if candidate.exists():

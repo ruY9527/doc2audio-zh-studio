@@ -5,15 +5,17 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![edge-tts](https://img.shields.io/badge/TTS-edge--tts-2563EB)](https://github.com/rany2/edge-tts)
 [![Version](https://img.shields.io/badge/version-2.0.0-2563EB)](plan/)
+[![Windows](https://img.shields.io/badge/Windows-桌面版%20%2F%20绿色便携-0078D4?logo=windows&logoColor=white)](#二windows-桌面版)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#许可证)
-[![Tests](https://img.shields.io/badge/tests-240%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-304%20passed-brightgreen)](tests/)
 
 **把中文 Word / PPT / PDF 文档、纯文本文件，或直接粘贴的文本，转换成连贯自然、不断断续续、可按结构自动停顿的中文 MP3 音频，并同步产出精准字幕。**
 
-零构建、零外部 ffmpeg 依赖、本地一键启动的文档转语音工作台。
+零构建、零外部 ffmpeg 依赖、本地一键启动的文档转语音工作台。既可以 `python app.py` 跑网页版，也能一键打包成**双击即用的 Windows 桌面应用**（自带 WebView2 外壳，无黑框、无控制台窗口）。
 
 - **后端**：FastAPI + edge-tts + python-docx + python-pptx + pypdf + pydub + imageio-ffmpeg
 - **前端**：HTML + CSS + 原生 JavaScript，无需 Node.js / npm 构建
+- **桌面壳**：pywebview（系统 WebView2）+ PyInstaller `--onedir --windowed`
 - **开箱即用**：`imageio-ffmpeg` 自带 ffmpeg 二进制，不需要手动装 ffmpeg 或配置系统 PATH
 - **纯本地运行**：文档与音频都在本机处理，只有语音合成调用微软在线语音服务
 
@@ -29,13 +31,20 @@
 | PPT、PDF 也想直接念 | `.pptx` 三种提取模式（智能优先备注）+ `.pdf` 页眉页脚剔除与断行合并 |
 | 十几份文档要一起转 | 批量队列最多 30 个文件，单文件失败不中断整批，完成后自动打包 `.zip` |
 | 不想配环境 | `pip install -r requirements.txt` 之后 `python app.py` 即可 |
+| 想让同事双击就能用 | `python scripts/build_desktop.py` 一步产出 `中文语音工坊.exe` 与绿色便携版 ZIP |
 
 ---
 
 ## 目录
 
 - [快速开始](#一快速开始)
-- [核心能力](#二核心能力)
+- [Windows 桌面版](#二windows-桌面版)
+  - [1. 直接使用已打包版本](#1-直接使用已打包版本)
+  - [2. 自己构建](#2-自己构建)
+  - [3. 桌面版专属能力](#3-桌面版专属能力)
+  - [4. 数据与日志位置](#4-数据与日志位置)
+  - [5. 无黑框是怎么做到的](#5-无黑框是怎么做到的)
+- [核心能力](#三核心能力)
   - [1. 防断断续续](#1-防断断续续本项目最关键的设计)
   - [2. 智能停顿 + 手动停顿](#2-智能停顿--手动停顿)
   - [3. V2 指令标签总览](#3-v2-指令标签总览多角色--局部语速语气)
@@ -45,11 +54,11 @@
   - [7. 输入方式](#7-输入方式)
   - [8. 播音员](#8-播音员)
   - [9. 合成与交付](#9-合成与交付)
-- [目录结构](#三目录结构)
-- [API 契约](#四api-契约)
-- [测试](#五测试)
-- [设计取舍](#六设计取舍)
-- [已知约束](#七已知约束)
+- [目录结构](#四目录结构)
+- [API 契约](#五api-契约)
+- [测试](#六测试)
+- [设计取舍](#七设计取舍)
+- [已知约束](#八已知约束)
 - [许可证](#许可证)
 
 ---
@@ -76,6 +85,8 @@ python app.py
 
 已经拿到源码目录的话，跳过 `git clone`，直接 `cd doc2audio-zh-studio` 即可。
 
+想直接要桌面应用（双击即用、不带黑框、不装 Python）→ 看下一节 [Windows 桌面版](#二windows-桌面版)。
+
 启动参数：
 
 | 参数 | 说明 |
@@ -87,7 +98,112 @@ python app.py
 
 ---
 
-## 二、核心能力
+## 二、Windows 桌面版
+
+网页版和桌面版共用同一套后端与前端，区别只在于「谁来开窗口」：桌面版用 pywebview 起一个原生窗口装 WebView2，网页版交给浏览器。
+
+### 1. 直接使用已打包版本
+
+拿到打包产物后，两种用法：
+
+| 形态 | 路径 | 用法 |
+| :--- | :--- | :--- |
+| 目录版 | `dist/Doc2AudioStudio/` | 双击里面的 `中文语音工坊.exe`。整个文件夹可以整体拷走 |
+| 绿色便携版 | `dist/中文语音工坊_v2.0.0_Win64绿色便携版.zip` | 解压到任意目录，双击 `中文语音工坊.exe` |
+| 安装包 | `dist/中文语音工坊_v2.0_Setup.exe` | 需本机装有 Inno Setup 才能编出来；安装后出现在开始菜单 |
+
+首次运行 Windows 可能弹「Windows 已保护你的电脑」，点 **更多信息 → 仍要运行**（未做商业代码签名）。
+
+> 桌面版不需要安装 Python、不需要装 ffmpeg。ffmpeg 已被打进 `_internal/bin/ffmpeg.exe`。
+
+### 2. 自己构建
+
+```bash
+python -m pip install -r requirements-desktop.txt
+python scripts/build_desktop.py
+```
+
+产物：
+
+```
+dist/Doc2AudioStudio/中文语音工坊.exe          # 主程序（约 28 MB）
+dist/Doc2AudioStudio/_internal/               # 运行时（frontend / assets / bin / certifi …）
+dist/中文语音工坊_v2.0.0_Win64绿色便携版.zip   # 约 142 MB
+```
+
+常用参数：
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--clean` | 构建前清掉 `build/work`（换了依赖或改了 spec 时用） |
+| `--skip-zip` | 只出目录，不打 ZIP（本地调试最快） |
+| `--pack-only` | 不重新编译，只对现有 `dist` 重打 ZIP 与安装包 |
+| `--no-installer` | 不尝试编译 Inno Setup 安装包 |
+
+构建脚本会自己完成：生成图标 → 检查依赖 → 准备 `bin/ffmpeg.exe` → PyInstaller → 校验产物结构 → 打 ZIP（附 `使用说明.txt`）→ 若检测到 `ISCC.exe` 则编 `Setup.exe`。
+
+产物验证（会真的启动 exe 并等 `/api/health`）：
+
+```bash
+python scripts/verify_build.py
+```
+
+源码态直接跑桌面壳（不打包，改代码即时生效）：
+
+```bash
+python desktop_app.py
+```
+
+### 3. 桌面版专属能力
+
+| 能力 | 说明 |
+| :--- | :--- |
+| 原生窗口 | 1360×880 独立窗口，带应用图标，无地址栏 |
+| 启动过渡页 | 浅色卡片 + 旋转动画 +「正在初始化语音引擎，请稍候」，health 就绪后平滑切主界面 |
+| WebView2 缺失降级 | 检测不到 WebView2 时自动改用默认浏览器打开，不报错退出 |
+| 原生「另存为」 | 桌面壳内点下载弹 Windows 保存框，可以选任意目录，而不是只能落到浏览器的下载目录 |
+| 📂 输出目录 | 顶栏按钮，用资源管理器打开 `data/outputs` |
+| 📂 定位 | 成品区、分章列表、批量队列、历史记录每条都有，`explorer /select,` 高亮定位文件 |
+| ℹ 关于 | 显示版本、运行模式、数据路径、ffmpeg 来源、`.doc` 支持情况，一键打开日志/数据目录 |
+| 版本徽标 | 顶栏标题旁显示 `v2.0 桌面版`（网页模式显示 `v2.0`） |
+| 单实例 | 命名互斥锁 `Local\Doc2AudioZHStudio_SingleInstance_Mutex`；再点一次会把已开的窗口拉到前台 |
+| 端口自适应 | 从 18000 起探测 100 个端口，全占则交给系统分配，不跟 `python app.py` 抢 8000 |
+| 优雅退出 | 关窗时取消进行中的任务 → 停 Uvicorn → 清理 `data/tmp` → 释放互斥锁，不留残留进程 |
+
+### 4. 数据与日志位置
+
+| 场景 | 数据目录 |
+| :--- | :--- |
+| 绿色便携版 | `exe 同级 /data`（整个文件夹可拷到 U 盘） |
+| 安装版（目录可写） | 同上 |
+| 安装版（目录只读，如 Program Files） | `%LOCALAPPDATA%\Doc2AudioStudio\data` |
+| 自定义 | 启动前设 `DOC2AUDIO_DATA_DIR` 环境变量 |
+| 源码态 | 项目根 `/data` |
+
+目录内容：
+
+```
+data/
+├── outputs/    生成的 MP3
+├── subtitles/  SRT / LRC / VTT
+├── archives/   分章与批量任务的 ZIP
+├── previews/   播音员试听缓存
+├── logs/       app.log（RotatingFileHandler，2MB × 3）
+├── tmp/        合成临时文件，退出时清理
+└── history.json
+```
+
+### 5. 无黑框是怎么做到的
+
+三个容易漏的点，都在代码里处理了：
+
+1. **`sys.stdout` / `sys.stderr` 为 `None`** —— `--windowed` 打包后它们真的是 `None`，而 uvicorn 的 formatter 会调 `stream.isatty()`，直接崩。桌面入口先把它们替换成写日志的代理对象（`isatty()` 返回 `False`，`fileno()` 抛 `OSError`），再 import 后端。
+2. **`subprocess` 默认会闪黑窗** —— Windows 下所有外部进程调用都带 `creationflags=subprocess.CREATE_NO_WINDOW`，统一走 `audio_merger.no_window_kwargs()` / `run_hidden()`。
+3. **pydub 的 `export()` 内部自己起子进程** —— 无法传标志，导出 MP3 时会闪一下黑窗。所以 `export_mp3()` 改成自己把 PCM 通过管道喂给 ffmpeg（`-f s16le … pipe:0`），失败才回退 `audio.export()`（宁可闪一下也不丢功能）。
+
+---
+
+## 三、核心能力
 
 ### 1. 防断断续续（本项目最关键的设计）
 
@@ -254,22 +370,27 @@ python app.py
 
 ---
 
-## 三、目录结构
+## 四、目录结构
 
 ```text
 doc2audio-zh-studio/
 ├── .github/workflows/ci.yml       # GitHub Actions：语法检查 / 四版本矩阵测试 / Windows / 联网冒烟
-├── plan/                          # 详细设计与开发方案（V1 + V2）
+├── plan/                          # 详细设计与开发方案（V1 + V2 + 桌面版）
+├── assets/                        # 应用图标（app.ico 多尺寸 / app.png 预览），同时接管 /favicon.ico
+├── bin/                           # 内置 ffmpeg.exe（构建时自动从 imageio-ffmpeg 复制，不入库）
+├── build/
+│   ├── doc2audio.spec             # PyInstaller 配置（onedir + windowed）
+│   └── installer.iss              # Inno Setup 简体中文安装包脚本
 ├── backend/
 │   ├── __init__.py
-│   ├── config.py                  # 播音员、停顿、语速/音量/音高/语气预设、路径与常量
+│   ├── config.py                  # 播音员、停顿、语速/音量/音高/语气预设、路径分层与常量
 │   ├── doc_parser.py              # .docx / .doc / .pptx / .pdf / .txt / .md 解析
 │   ├── text_processor.py          # 清洗、指令标签解析、语义切分、停顿编排、分章
 │   ├── tts_engine.py              # edge-tts 并发合成、重试、边界事件采集、试听缓存
-│   ├── audio_merger.py            # 静音、修剪、淡入淡出、全局时间轴、MP3 导出
+│   ├── audio_merger.py            # 静音、修剪、淡入淡出、全局时间轴、无黑框 MP3 导出
 │   ├── subtitle_generator.py      # 字幕断行、时间分配、.srt/.lrc/.vtt 输出
 │   ├── task_manager.py            # 任务状态、进度、取消、分章、批量队列、历史记录
-│   └── main.py                    # FastAPI 应用与全部路由
+│   └── main.py                    # FastAPI 应用、全部路由、桌面专属接口
 ├── frontend/
 │   ├── index.html
 │   ├── styles.css
@@ -279,25 +400,32 @@ doc2audio-zh-studio/
 │   ├── outputs/                   # 成品 MP3
 │   ├── subtitles/                 # 字幕 .srt / .lrc / .vtt
 │   ├── archives/                  # 分章与批量 .zip
+│   ├── logs/                      # 桌面版运行日志
 │   ├── tmp/                       # 任务临时分段音频
 │   └── history.json               # 历史记录
 ├── tests/
 │   ├── test_text_processor.py     # 清洗 / 切分 / 停顿编排 / 统计
 │   ├── test_pipeline.py           # ffmpeg 绑定 / 拼接 / docx / 真实合成
-│   └── test_v2_features.py        # 指令标签 / 分章 / 字幕 / PPT / PDF / 批量
+│   ├── test_v2_features.py        # 指令标签 / 分章 / 字幕 / PPT / PDF / 批量
+│   └── test_desktop_packaging.py  # 路径分层 / 无黑框标志 / 桌面 API / 单实例 / 打包配置
 ├── scripts/
 │   ├── ci_check.py                # 不联网、不落盘的环境与接线自检（CI 首步）
-│   └── smoke_http.py              # 对运行中的服务跑一遍全接口冒烟（含 V2 能力）
+│   ├── smoke_http.py              # 对运行中的服务跑一遍全接口冒烟（含 V2 能力）
+│   ├── generate_icon.py           # 用 Pillow 画多尺寸图标
+│   ├── build_desktop.py           # 一键打包桌面版（图标 → PyInstaller → ZIP → Setup）
+│   └── verify_build.py            # 验证打包产物结构，并真的启动 exe 做健康检查
+├── desktop_app.py                 # 桌面版入口：单实例 + 端口探测 + pywebview + 优雅退出
 ├── requirements.txt               # 运行依赖
 ├── requirements-dev.txt           # 开发与 CI 额外依赖（pymupdf）
+├── requirements-desktop.txt       # 桌面版与打包额外依赖（pywebview / pyinstaller / pillow / certifi）
 ├── pytest.ini
-├── app.py                         # 一键启动入口
+├── app.py                         # 网页版一键启动入口
 └── README.md
 ```
 
 ---
 
-## 四、API 契约
+## 五、API 契约
 
 ### V1 基础接口
 
@@ -354,15 +482,15 @@ doc2audio-zh-studio/
 
 ---
 
-## 五、测试
+## 六、测试
 
 ```bash
 # 单元 + 集成（真实合成用例在无网络时自动跳过，不会报红）
-python -m pytest tests -q          # 240 passed
+python -m pytest tests -q          # 304 passed
 
 # 强制跳过 / 强制运行真实合成用例（CI 与离线环境用）
-DOC2AUDIO_LIVE=0 python -m pytest tests -q    # 233 passed, 7 skipped
-DOC2AUDIO_LIVE=1 python -m pytest tests -q    # 240 passed
+DOC2AUDIO_LIVE=0 python -m pytest tests -q    # 297 passed, 7 skipped
+DOC2AUDIO_LIVE=1 python -m pytest tests -q    # 304 passed
 
 # 不联网、不落盘的环境自检（依赖 / ffmpeg / 配置 / 算法 / 接口 / 前端）
 python scripts/ci_check.py         # 11 项全 PASS
@@ -370,6 +498,9 @@ python scripts/ci_check.py         # 11 项全 PASS
 # 对已启动的服务跑全接口冒烟（V1 + V2 全部能力）
 python app.py --no-browser
 python scripts/smoke_http.py       # 44 项全 PASS
+
+# 打包产物验证（结构 + 真的启动 exe 等 /api/health）
+python scripts/verify_build.py     # 20 项全 PASS
 ```
 
 覆盖范围：
@@ -377,6 +508,7 @@ python scripts/smoke_http.py       # 44 项全 PASS
 - `tests/test_text_processor.py` — 清洗、标题/列表识别、停顿标签 33 种写法、超长段切分、停顿编排、统计
 - `tests/test_pipeline.py` — ffmpeg 绑定、`_decode_pcm`、首尾修剪、淡入淡出、拼接顺序、真实 MP3 合成、`[pause]`/`[break]` 端到端
 - `tests/test_v2_features.py` — 角色标签 8 种别名 + 性别快捷 + 恢复默认 + 换人间隙、语速/音量/音高/语气 + 包裹 + 一键重置、对话前缀、六字段 Segment、分章切分、字幕断行与三格式、动态生成 `.pptx` 三模式解析、动态生成 `.pdf` 页眉剔除、批量队列
+- `tests/test_desktop_packaging.py` — 资源/数据目录分层、`DOC2AUDIO_DATA_DIR` 覆盖、`_dir_writable`、`CREATE_NO_WINDOW` 标志透传（含 `doc_parser` 调 LibreOffice）、`bundled` 优先于 `imageio-ffmpeg`、无黑框 MP3 导出、三个桌面 API、路径穿越拦截、单实例互斥、端口探测、spec/iss/图标/前端钩子
 - `scripts/ci_check.py` — 不装服务也能跑的 11 项自检：模块导入、`audioop`、内绑 ffmpeg 可执行、播音员配置、配置常量、多角色/语气解析、防断续底线、字幕三格式、文档后缀、HTTP 接口、前端资源体积
 
 `tests/test_text_processor.py` 覆盖文本清洗、标题/列表识别、手动停顿 token、超长段安全切分、停顿编排与统计，并覆盖全部停顿标签语法：无参标签（`[pause]`/`[break]`/`[short pause]`/`[long pause]`/`[silence]`）、带参多格式（`[pause 1.5s]`/`[pause: 2]`/`[pause=500ms]`/`[break time="1.2s"]`/`<break time="800ms"/>`/`[停顿 500毫秒]`）、防误伤（`（暂停营业）`/`[参考附件]`/`[第一章]`/`（休息片刻）`）、清洗规范化、连续标签合并与上限。
@@ -411,7 +543,7 @@ python -m pip install -r requirements-dev.txt
 
 ---
 
-## 六、设计取舍
+## 七、设计取舍
 
 做这个项目时踩到并解决掉的问题，记录在这里，省得后来者重走一遍。
 
@@ -483,9 +615,25 @@ V2 需要从合成结果里带出边界事件，所以 `synthesize_to_file()` �
 
 真实合成用例原本靠一次 10 秒超时的网络探测决定是否跳过，在无网 CI 上会白白等满 10 秒（× 四个 Python 版本）。现在 `_has_network()` 先读 `DOC2AUDIO_LIVE`：`0`/`off`/`false` 直接跳过、`1`/`on`/`true` 直接运行，只有变量为空时才真的去探测。CI 的 `test` 与 `test-windows` 任务固定传 `0`，手动触发的 `smoke-live` 任务传 `1`，本地不设变量时行为与以前完全一致。
 
+**18. 资源目录与数据目录必须分开**
+
+`--onedir` 打包后，程序文件落在 `_internal/`（`sys._MEIPASS`），而用户数据要写在可写位置。如果把两者混在一起，装到 `Program Files` 时会因为目录只读而整片崩掉。所以 `config.py` 拆成 `RESOURCE_DIR`（只读资源：frontend / assets / bin / certifi）与 `DATA_DIR`（可写数据），后者按 `DOC2AUDIO_DATA_DIR` → exe 同级可写 → `%LOCALAPPDATA%` 的顺序逐级回退，并把选中的模式记成 `portable` / `installed` / `dev` 显示在「关于」里。
+
+**19. 为什么必须自己导出 MP3，而不是调 `audio.export()`**
+
+pydub 的 `export()` 内部会 `subprocess.Popen` 起 ffmpeg，无法传 `creationflags`，于是窗口化程序里每导出一次就闪一个黑框。改成 `export_mp3()` 自己把裸 PCM 从 stdin 喂给 ffmpeg（`-f s16le -ar 24000 -ac 1 -i pipe:0 -codec:a libmp3lame`），整条链路零窗口弹出。保留 `audio.export()` 作为失败兜底——宁可闪一下黑框也不能丢功能。
+
+**20. `ensure_ffmpeg()` 的 `global` 漏写会静默失效**
+
+`ensure_ffmpeg()` 里给 `_FFMPEG_SOURCE` 赋值却没写进 `global` 声明，于是它变成了局部变量，`ffmpeg_source()` 永远返回初始值 `"imageio-ffmpeg"`。功能不受影响（`AudioSegment.converter` 确实指向内置 ffmpeg），但 `/api/health` 与「关于」会显示错误的来源。这个 bug 是被 `test_bundled_ffmpeg_preferred` 抓出来的——**凡是模块级可变量在函数内赋值，测试必须断言它的对外可见结果，而不只是断言返回值**。
+
+**21. `.gitignore` 的负向规则无法穿透被排除的父目录**
+
+一开始写的是 `build/`，结果 `!build/doc2audio.spec` 完全不生效：git 的规则是「父目录被排除后，子路径的否定规则一律忽略」。改成 `build/*`（排除内容但保留目录本身可遍历）后，`!build/doc2audio.spec` 与 `!build/installer.iss` 才真正放行。同理 `bin/*` + `!bin/.gitkeep` 只让占位文件入库，100MB 的 `ffmpeg.exe` 留在本地由构建脚本自动复制。
+
 ---
 
-## 七、已知约束
+## 八、已知约束
 
 - **需要联网**：edge-tts 调用微软在线语音服务，断网时合成会失败并给出中文提示。
 - **`.doc` 依赖外部转换器**：本机没装 Word / LibreOffice 时无法解析旧版二进制格式，会提示另存为 `.docx`（Windows 上装了 Word 会优先用 pywin32 静默转换）。
@@ -498,6 +646,10 @@ V2 需要从合成结果里带出边界事件，所以 `synthesize_to_file()` �
 - **不提供账号体系**：默认只监听 `127.0.0.1`，设计定位是本机单人使用的工作台。
 - **`.doc` 解析在 CI 上测的是「探测形状」而非「真转换」**：GitHub Actions 的 runner 没装 Word / LibreOffice，`detect_doc_backend()` 会如实报告 `available: false`；真转换只在装了转换器的机器上验证。
 - **联网冒烟不阻塞主分支**：微软语音服务会限流与抖动，`smoke-live` 任务因此只在手动触发时运行且带 `continue-on-error`，红不红看日志判断。
+- **桌面版只出 Windows 产物**：`desktop_app.py` 在 macOS / Linux 上能跑（pywebview 走 GTK/Qt），但 `build_desktop.py` 的 spec 与 `installer.iss` 只针对 Windows。
+- **桌面版未做代码签名**：首次运行会有 SmartScreen 提示，点「更多信息 → 仍要运行」即可。
+- **安装包需要 Inno Setup**：机器上没有 `ISCC.exe` 时构建脚本会跳过 `Setup.exe`，绿色便携版不受影响。
+- **原生产物体积约 398MB**：主要是内置 ffmpeg（100MB）与 PyInstaller 收集的运行时；便携版 ZIP 压缩后约 142MB。
 
 ---
 
