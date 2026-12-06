@@ -1,0 +1,5 @@
+-r requirements.txt
+
+# 仅在开发与 CI 中需要：PDF 解析测试用 pymupdf 动态构造样例文件。
+# 运行时不依赖它——backend 的 PDF 提取走 pypdf，pymupdf 只出现在测试里。
+pymupdf>=1.24

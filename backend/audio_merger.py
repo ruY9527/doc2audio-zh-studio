@@ -1,20 +1,27 @@
-"""音频拼接：静音生成、首尾静音修剪、微淡入淡出、MP3 导出。
+"""音频拼接：静音生成、首尾静音修剪、微淡入淡出、MP3 导出、全局时间轴累加。
 
 通过 ``imageio-ffmpeg`` 自动绑定内置 ffmpeg 二进制，用户无需配置 PATH。
+
+V2.0：``build_track`` 在拼接的同时维护全局游标 ``cursor_ms``，把每个语音块内
+的边界事件（来自 edge-tts 的 WordBoundary / SentenceBoundary）搬到最终 MP3 的
+时间轴上，供字幕模块毫秒级对齐使用。默认行为（不开启 ``collect_timing``）与
+V1.0 完全一致，仍返回 ``(audio, stats)``。
 """
 from __future__ import annotations
 
-import io
 import subprocess
 import wave
 import warnings
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import config
 from .text_processor import Segment
 
 _FFMPEG_READY = False
+
+#: 句子级事件合并时使用的句末标点
+_SENTENCE_END = "。！？!?…；;"
 
 
 def ensure_ffmpeg() -> str:
@@ -92,6 +99,40 @@ def _normalize(seg):
     return seg.set_frame_rate(24000).set_channels(1).set_sample_width(2)
 
 
+def trim_segment(
+    seg,
+    *,
+    keep_head_ms: int = config.TRIM_KEEP_HEAD_MS,
+    keep_tail_ms: int = config.TRIM_KEEP_TAIL_MS,
+    threshold_db: float = config.TRIM_THRESHOLD_DB,
+) -> Tuple[Any, int, int]:
+    """裁掉首尾过长静音，返回 ``(裁剪后音频, 头部裁掉的毫秒数, 裁剪后时长)``。
+
+    头部裁掉的毫秒数是字幕对齐的关键：块内边界事件的相对偏移必须减去它，
+    才能映射回裁剪后的音频时间轴。
+    """
+    from pydub.silence import detect_leading_silence
+
+    if len(seg) == 0:
+        return seg, 0, 0
+
+    head_silence = detect_leading_silence(seg, silence_threshold=threshold_db, chunk_size=10)
+    head_cut = max(0, int(head_silence) - keep_head_ms)
+    if head_cut > 0:
+        seg = seg[head_cut:]
+
+    if len(seg) == 0:
+        return seg, head_cut, 0
+
+    reversed_seg = seg.reverse()
+    tail_silence = detect_leading_silence(reversed_seg, silence_threshold=threshold_db, chunk_size=10)
+    tail_cut = max(0, int(tail_silence) - keep_tail_ms)
+    if tail_cut > 0:
+        seg = seg[: len(seg) - tail_cut]
+
+    return seg, head_cut, int(len(seg))
+
+
 def trim_silence(
     seg,
     *,
@@ -100,26 +141,13 @@ def trim_silence(
     threshold_db: float = config.TRIM_THRESHOLD_DB,
 ):
     """裁掉 TTS 输出首尾过长静音，保留自然余韵，让插入停顿时长精准。"""
-    from pydub.silence import detect_leading_silence
-
-    if len(seg) == 0:
-        return seg
-
-    head_silence = detect_leading_silence(seg, silence_threshold=threshold_db, chunk_size=10)
-    head_cut = max(0, int(head_silence) - keep_head_ms)
-    if head_cut > 0:
-        seg = seg[head_cut:]
-
-    if len(seg) == 0:
-        return seg
-
-    reversed_seg = seg.reverse()
-    tail_silence = detect_leading_silence(reversed_seg, silence_threshold=threshold_db, chunk_size=10)
-    tail_cut = max(0, int(tail_silence) - keep_tail_ms)
-    if tail_cut > 0:
-        seg = seg[: len(seg) - tail_cut]
-
-    return seg
+    trimmed, _, _ = trim_segment(
+        seg,
+        keep_head_ms=keep_head_ms,
+        keep_tail_ms=keep_tail_ms,
+        threshold_db=threshold_db,
+    )
+    return trimmed
 
 
 def make_silence(duration_ms: int):
@@ -130,38 +158,146 @@ def make_silence(duration_ms: int):
     return AudioSegment.silent(duration=duration_ms, frame_rate=24000).set_channels(1).set_sample_width(2)
 
 
+# ---------------------------------------------------------------------------
+# 时间轴：把块内边界事件搬进最终 MP3 的时间轴
+# ---------------------------------------------------------------------------
+def _collect_events(source: Any) -> List[Tuple[int, int, str]]:
+    """从 ``SynthesisResult`` / Path 中取出边界事件 ``(offset, duration, text)``。"""
+    events = getattr(source, "events", None)
+    if not events:
+        return []
+    out: List[Tuple[int, int, str]] = []
+    for ev in events:
+        if isinstance(ev, dict):
+            offset = int(ev.get("offset_ms") or 0)
+            duration = int(ev.get("duration_ms") or 0)
+            text = str(ev.get("text") or "")
+        else:
+            offset = int(getattr(ev, "offset_ms", 0) or 0)
+            duration = int(getattr(ev, "duration_ms", 0) or 0)
+            text = str(getattr(ev, "text", "") or "")
+        if offset < 0:
+            offset = 0
+        if duration <= 0:
+            duration = 1
+        if text:
+            out.append((offset, duration, text))
+    return out
+
+
+def merge_word_events(events: Sequence[Tuple[int, int, str]]) -> List[Tuple[int, int, str]]:
+    """把逐词事件合并成句子级事件。
+
+    edge-tts 的 WordBoundary 给出的是单个词，直接拿去断字幕会把词拆开；
+    这里按句末标点（以及 40 字长度上限）合并，得到自然的句子级时间片。
+    """
+    merged: List[Tuple[int, int, str]] = []
+    buf_text: List[str] = []
+    buf_start: Optional[int] = None
+    buf_end = 0
+
+    def flush() -> None:
+        nonlocal buf_text, buf_start, buf_end
+        if buf_start is not None and buf_text:
+            text = "".join(buf_text).strip()
+            if text:
+                merged.append((buf_start, max(1, buf_end - buf_start), text))
+        buf_text = []
+        buf_start = None
+        buf_end = 0
+
+    for offset, duration, text in events:
+        if buf_start is None:
+            buf_start = offset
+        buf_text.append(text)
+        buf_end = max(buf_end, offset + duration)
+        joined = "".join(buf_text)
+        if joined and joined[-1] in _SENTENCE_END and len(joined) >= 4:
+            flush()
+        elif len(joined) >= 40:
+            flush()
+    flush()
+    return merged
+
+
+def _sentence_events(source: Any) -> List[Tuple[int, int, str]]:
+    raw = _collect_events(source)
+    if not raw:
+        return []
+    return merge_word_events(raw)
+
+
 def build_track(
     segments: Sequence[Segment],
-    audio_paths: dict[int, Path],
-) -> Tuple[object, dict]:
-    """按编排序列拼接语音与静音。"""
+    audio_paths: Dict[int, Any],
+    *,
+    collect_timing: bool = False,
+) -> Tuple[Any, dict]:
+    """按编排序列拼接语音与静音。
+
+    ``collect_timing=True`` 时，``stats["events"]`` 会带上最终时间轴上的
+    句子级事件（``start_ms`` / ``end_ms`` / ``text``），供字幕模块使用；
+    否则与 V1.0 行为完全一致。
+    """
     AudioSegment = _audio_segment_cls()
     combined = None
 
     speech_count = 0
     pause_count = 0
+    cursor_ms = 0
+    timeline: List[Dict[str, Any]] = []
+
     for idx, seg in enumerate(segments):
         if seg.type == "pause":
             piece = make_silence(seg.duration_ms)
             pause_count += 1
+            actual_ms = int(len(piece))
         else:
-            path = audio_paths.get(idx)
-            if path is None or not Path(path).exists():
+            source = audio_paths.get(idx)
+            if source is None:
                 continue
-            piece = _normalize(load_audio(Path(path)))
-            piece = trim_silence(piece)
+            path = Path(source) if not hasattr(source, "path") else Path(source.path)
+            if not path.exists():
+                continue
+            piece = _normalize(load_audio(path))
+            piece, head_cut, trimmed_ms = trim_segment(piece)
             if len(piece) == 0:
                 continue
             fade = min(config.FADE_MS, max(1, len(piece) // 4))
             piece = piece.fade_in(fade).fade_out(fade)
             speech_count += 1
+            actual_ms = trimmed_ms or int(len(piece))
+
+            if collect_timing:
+                for offset, duration, text in _sentence_events(source):
+                    start = max(0, offset - head_cut)
+                    end = start + duration
+                    if start >= actual_ms:
+                        continue
+                    end = min(end, actual_ms)
+                    if end <= start:
+                        end = min(actual_ms, start + 1)
+                    timeline.append(
+                        {
+                            "start_ms": cursor_ms + start,
+                            "end_ms": cursor_ms + end,
+                            "text": text,
+                        }
+                    )
 
         combined = piece if combined is None else combined + piece
+        cursor_ms += actual_ms
 
     if combined is None:
         combined = AudioSegment.silent(duration=0, frame_rate=24000)
 
-    stats = {"speech_count": speech_count, "pause_count": pause_count}
+    stats: Dict[str, Any] = {
+        "speech_count": speech_count,
+        "pause_count": pause_count,
+        "total_ms": cursor_ms,
+    }
+    if collect_timing:
+        stats["events"] = timeline
     return combined, stats
 
 

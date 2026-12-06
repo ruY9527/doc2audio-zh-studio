@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import config
 from .config import TMP_DIR
 from .text_processor import (
     _ROLE_HEADING,
@@ -20,8 +21,13 @@ from .text_processor import (
     _ROLE_PARAGRAPH,
     clean_text,
     detect_role,
+    format_pause_token,
+    is_page_number_line,
     structure_summary,
 )
+
+#: 兼容旧引用（真实定义在 config 里）
+FILE_TYPE_LABELS = config.FILE_TYPE_LABELS
 
 
 class DocParseError(Exception):
@@ -44,7 +50,19 @@ class ParsedDocument:
         return structure_summary(self.blocks)
 
 
-SUPPORTED_EXTENSIONS = {".doc", ".docx", ".txt", ".md", ".markdown"}
+SUPPORTED_EXTENSIONS = {
+    ".doc",
+    ".docx",
+    ".txt",
+    ".md",
+    ".markdown",
+    ".pptx",
+    ".pdf",
+}
+
+# ---------------------------------------------------------------------------
+# 统一入口
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -330,19 +348,284 @@ def parse_plain(path: Path) -> ParsedDocument:
 
 
 # ---------------------------------------------------------------------------
+# .pptx
+# ---------------------------------------------------------------------------
+_PPTX_PAGE_NO_RE = re.compile(r"^\s*(?:第\s*)?\d{1,3}\s*(?:页|/|of)?\s*$", re.IGNORECASE)
+_PPTX_BULLET_RE = re.compile(r"^\s*(?:[•●▪◦·●■□◆◇\-—*]|\d{1,2}[.、)）])\s*")
+
+
+def _pptx_clean_line(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").replace("\u000b", " ")).strip()
+
+
+def _pptx_slide_lines(slide) -> List[str]:
+    """抽取一页的文字行，跳过纯页码/空占位符。"""
+    lines: List[str] = []
+    seen: set = set()
+
+    def add(raw: str) -> None:
+        body = _pptx_clean_line(raw)
+        if not body or _PPTX_PAGE_NO_RE.match(body):
+            return
+        if body in seen:
+            return
+        seen.add(body)
+        lines.append(body)
+
+    try:
+        shapes = list(slide.shapes)
+    except Exception:
+        shapes = []
+
+    for shape in shapes:
+        # 标题占位符优先，保证每页开头是标题
+        try:
+            if getattr(shape, "has_text_frame", False) and shape.has_text_frame:
+                for para in shape.text_frame.paragraphs:
+                    add("".join(run.text for run in para.runs) or para.text)
+        except Exception:
+            continue
+
+    return lines
+
+
+def _pptx_slide_title(slide) -> str:
+    try:
+        if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
+            return _pptx_clean_line(slide.shapes.title.text_frame.text)
+    except Exception:
+        pass
+    lines = _pptx_slide_lines(slide)
+    return lines[0] if lines else ""
+
+
+def _pptx_slide_notes(slide) -> List[str]:
+    try:
+        if not slide.has_notes_slide:
+            return []
+        frame = slide.notes_slide.notes_text_frame
+        if frame is None:
+            return []
+        raw = frame.text or ""
+    except Exception:
+        return []
+    return [line for line in (_pptx_clean_line(x) for x in raw.split("\n")) if line]
+
+
+def parse_pptx(
+    path: Path,
+    *,
+    mode: str = "smart",
+    slide_pause_ms: int = config.DEFAULT_SLIDE_PAUSE_MS,
+) -> ParsedDocument:
+    """解析 .pptx 为朗读文本。
+
+    ``mode``：
+    - ``smart``（默认）：该页有非空备注就读备注，否则读标题 + 正文；
+    - ``notes_only``：只读备注，无备注页跳过；
+    - ``slides_and_notes``：正文与备注都读。
+    """
+    try:
+        from pptx import Presentation
+    except ImportError as exc:  # pragma: no cover
+        raise DocParseError("当前环境缺少 python-pptx，无法解析 .pptx 文件。", 500) from exc
+
+    if mode not in config.PPTX_MODES:
+        mode = "smart"
+    pause_ms = config.clamp_slide_pause(slide_pause_ms)
+
+    try:
+        presentation = Presentation(str(path))
+    except Exception as exc:
+        raise DocParseError(
+            "无法读取该 .pptx 文件，可能文件已损坏或并非标准 PowerPoint 文档，请重新导出后再试。"
+        ) from exc
+
+    blocks: List[Tuple[str, str]] = []
+    slide_count = 0
+    empty_slides = 0
+
+    for slide_index, slide in enumerate(presentation.slides, start=1):
+        title = _pptx_slide_title(slide)
+        body_lines = _pptx_slide_lines(slide)
+        if title and body_lines and body_lines[0] == title:
+            body_lines = body_lines[1:]
+        notes = _pptx_slide_notes(slide)
+
+        slide_blocks: List[Tuple[str, str]] = []
+        if mode == "notes_only":
+            for line in notes:
+                slide_blocks.append((line, _ROLE_PARAGRAPH))
+        elif mode == "slides_and_notes":
+            if title:
+                slide_blocks.append((title, _ROLE_HEADING))
+            for line in body_lines:
+                slide_blocks.append((line, self_list_role(line)))
+            for line in notes:
+                slide_blocks.append((line, _ROLE_PARAGRAPH))
+        else:  # smart
+            if notes:
+                for line in notes:
+                    slide_blocks.append((line, _ROLE_PARAGRAPH))
+            else:
+                if title:
+                    slide_blocks.append((title, _ROLE_HEADING))
+                for line in body_lines:
+                    slide_blocks.append((line, self_list_role(line)))
+
+        if not slide_blocks:
+            empty_slides += 1
+            continue
+
+        slide_count += 1
+        blocks.extend(slide_blocks)
+        # 翻页停顿，避免两页内容粘连
+        if pause_ms > 0:
+            blocks.append((format_pause_token(pause_ms), _ROLE_PARAGRAPH))
+
+    if not blocks:
+        raise DocParseError("该 .pptx 演示文稿中没有可朗读的文字或备注内容。")
+
+    # 去掉结尾多余的翻页停顿
+    while blocks and blocks[-1][0].startswith("[停顿"):
+        blocks.pop()
+
+    text = "\n".join(t for t, _ in blocks)
+    return ParsedDocument(
+        text=text,
+        blocks=blocks,
+        source_name=path.stem,
+        file_type="pptx",
+    )
+
+
+def self_list_role(line: str) -> str:
+    """PPT 正文行角色：项目符号行算列表，其余按常规判定。"""
+    if _PPTX_BULLET_RE.match(line or ""):
+        return _ROLE_LIST
+    return detect_role(_PPTX_BULLET_RE.sub("", line or "").strip() or line)
+
+
+# ---------------------------------------------------------------------------
+# .pdf
+# ---------------------------------------------------------------------------
+def _pdf_normalize_line(text: str) -> str:
+    return re.sub(r"[ \t\u3000]+", " ", (text or "").replace("\u00a0", " ")).strip()
+
+
+def _pdf_extract_pages(path: Path) -> List[List[str]]:
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:  # pragma: no cover
+        raise DocParseError("当前环境缺少 pypdf，无法解析 .pdf 文件。", 500) from exc
+
+    try:
+        reader = PdfReader(str(path))
+    except Exception as exc:
+        raise DocParseError(
+            "无法读取该 .pdf 文件，可能文件已加密或已损坏，请先用阅读器另存后再试。"
+        ) from exc
+
+    if getattr(reader, "is_encrypted", False):
+        try:
+            reader.decrypt("")
+        except Exception as exc:
+            raise DocParseError(
+                "该 PDF 已加密，无法提取文字，请先解除密码保护后再上传。"
+            ) from exc
+
+    pages: List[List[str]] = []
+    for page in reader.pages:
+        try:
+            raw = page.extract_text() or ""
+        except Exception:
+            raw = ""
+        lines = [_pdf_normalize_line(x) for x in raw.split("\n")]
+        lines = [x for x in lines if x]
+        pages.append(lines)
+    return pages
+
+
+def _pdf_header_footer_lines(pages: List[List[str]]) -> set:
+    """统计在多数页面重复出现的短行，判为页眉/页脚。"""
+    if len(pages) < config.PDF_HEADER_SCAN_MIN_PAGES:
+        return set()
+
+    from collections import Counter
+
+    counter: Counter = Counter()
+    for lines in pages:
+        if not lines:
+            continue
+        # 只看每页首行与末行：正文中间的硬换行行不参与页眉页脚判定，
+        # 否则「每页第二个段落行」也会被误判成页眉。
+        for line in {lines[0], lines[-1]}:
+            body = line.strip()
+            if 0 < len(body) <= config.PDF_HEADER_MAX_LEN:
+                counter[body] += 1
+
+    threshold = max(2, int(len(pages) * config.PDF_HEADER_REPEAT_RATIO + 0.999))
+    return {line for line, count in counter.items() if count >= threshold}
+
+
+def parse_pdf(path: Path) -> ParsedDocument:
+    pages = _pdf_extract_pages(path)
+    repeated = _pdf_header_footer_lines(pages)
+
+    body_lines: List[str] = []
+    for lines in pages:
+        for line in lines:
+            if line in repeated:
+                continue
+            if is_page_number_line(line):
+                continue
+            body_lines.append(line)
+
+    text = clean_text("\n".join(body_lines))
+    effective = len(re.sub(r"\s+", "", text))
+    if effective < 5:
+        raise DocParseError(
+            "未在 PDF 中提取到可复制文字，该文件可能是纯图片扫描版 PDF。"
+            "请先用 OCR 工具识别成文字，或改用 .docx / .txt 上传。"
+        )
+
+    blocks: List[Tuple[str, str]] = []
+    for i, line in enumerate(x for x in text.split("\n") if x.strip()):
+        body = line.strip()
+        blocks.append((body, detect_role(body, None, is_first_block=(i == 0))))
+
+    return ParsedDocument(
+        text=text,
+        blocks=blocks,
+        source_name=path.stem,
+        file_type="pdf",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 统一入口
 # ---------------------------------------------------------------------------
-def parse_file(path: Path, original_name: str = "") -> ParsedDocument:
+def parse_file(
+    path: Path,
+    original_name: str = "",
+    *,
+    pptx_mode: str = "smart",
+    slide_pause_ms: int = config.DEFAULT_SLIDE_PAUSE_MS,
+) -> ParsedDocument:
     ext = path.suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise DocParseError(
-            f"暂不支持 {ext or '该'} 格式，请上传 .docx / .doc / .txt / .md 文件。"
+            f"暂不支持 {ext or '该'} 格式，请上传 .docx / .doc / .txt / .md / .pptx / .pdf 文件。"
         )
 
     if ext == ".docx":
         parsed = parse_docx(path)
     elif ext == ".doc":
         parsed = parse_doc(path)
+    elif ext == ".pptx":
+        parsed = parse_pptx(path, mode=pptx_mode, slide_pause_ms=slide_pause_ms)
+    elif ext == ".pdf":
+        parsed = parse_pdf(path)
     else:
         parsed = parse_plain(path)
 

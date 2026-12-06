@@ -1,26 +1,38 @@
-"""中文文本智能清洗、语义切分与停顿编排。
+"""中文文本智能清洗、指令标签解析、语义切分与停顿编排（V2.0）。
 
-核心设计目标（见设计方案第五节）：
+核心设计目标：
 1. 该连贯的地方一气呵成——自然段 ≤600 字整段交给 edge-tts，绝不按逗号切分；
 2. 该停顿的地方节奏清晰——标题 / 自然段 / 列表按配置插入不同时长静音，
-   并支持用户手写 ``[停顿 X秒]`` 标记；
-3. 超长段只在中文句末标点（。！？）处安全切分，块间仅留极短过渡。
+   并支持 ``[停顿 X秒]`` / ``[pause]`` / ``[break]`` 等停顿标记；
+3. 超长段只在中文句末标点（。！？）处安全切分，块间仅留极短过渡；
+4. 指令标记零泄露——``[声音:云健]`` / ``[语速 0.85x]`` / ``[语气:沉稳]`` /
+   ``[强调]…[/强调]`` 全部由统一词法扫描器吃掉，永不进入朗读文本，也不计入字数。
 """
 from __future__ import annotations
 
 import re
-import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import (
     DEFAULT_PAUSE_PROFILE,
     DEFAULT_TAG_PAUSE_MS,
+    EMPHASIS_EFFECT,
     MAX_SEGMENT_CHARS,
     PAUSE_PRESETS,
+    RATE_ALIASES,
+    RATE_MAX,
+    RATE_MIN,
     SEGMENT_JOIN_GAP_MS,
     SEGMENT_TARGET_MAX,
     SEGMENT_TARGET_MIN,
+    SOFT_EFFECT,
+    TONE_PRESETS,
+    VOICE_ALIASES,
+    VOICE_SWITCH_GAP_MS,
+    VOLUME_ALIASES,
+    resolve_voice_token,
+    voice_display_name,
 )
 
 # ---------------------------------------------------------------------------
@@ -81,7 +93,386 @@ BARE_PAUSE_RE = re.compile(r"(?<![\[［【（(])停顿\s*(\d+(?:\.\d+)?)\s*(?:�
 MANUAL_PAUSE_MIN_MS = 100
 MANUAL_PAUSE_MAX_MS = 10000
 
+# --- 指令标签（多角色 / 语速 / 音量 / 音高 / 语气 / 包裹）---------------------
+# 仅允许半角方括号、全角方头括号与实心方头括号；刻意排除圆括号，
+# 因为中文正文里「（强调）」「（轻声）」是常见的普通注释写法。
+_DIRECTIVE_RE = r"""
+    [\[［【] \s*
+    (?:
+        # 一键重置（音色 + 语速 + 音量 + 音高 + 语气）
+        (?P<d_reset> 恢复默认 | 重置全部 | 全部重置 | reset | clear )
+      | # 单项恢复
+        (?P<d_resetone>
+            默认 \s* (?: 声音 | 音色 )
+          | 恢复 \s* 默认? \s* (?: 声音 | 音色 )
+          | 恢复 \s* (?: 语速 | 速度 | 节奏 | 音量 | 音高 | 音调 | 语气 | 语调 )
+        )
+      | # 指定播音员（持续生效）
+        (?P<d_voicekw> 声音 | 音色 | 角色 | 播音员 | 主播 | voice | speaker )
+        \s* [：:=]? \s*
+        (?P<d_voiceval> [^\[\]［］【】]{1,40}? )
+      | # 语气预设
+        (?P<d_tonekw> 语气 | 语调 | 情绪 | 情感 | tone | emotion )
+        \s* [：:=]? \s*
+        (?P<d_toneval> [^\[\]［］【】]{1,12}? )
+      | # 语速
+        (?P<d_ratekw> 语速 | 速度 | 倍速 | rate | speed )
+        \s* [：:=]? \s*
+        (?P<d_rateval> [^\[\]［］【】]{1,14}? )
+      | # 音量
+        (?P<d_volkw> 音量 | 响度 | volume | vol )
+        \s* [：:=]? \s*
+        (?P<d_volval> [^\[\]［］【】]{1,14}? )
+      | # 音高
+        (?P<d_pitchkw> 音高 | 音调 | 声调 | pitch )
+        \s* [：:=]? \s*
+        (?P<d_pitchval> [^\[\]［］【】]{1,14}? )
+      | # 快捷性别
+        (?P<d_gender> 女声 | 男声 | female | male )
+      | # 单词别名（语速 / 音量 / 语气）
+        (?P<d_alias>
+            慢速 | 快速 | 中速 | 很慢 | 很快
+          | 小声 | 响亮 | 大声
+          | 热情 | 欢快 | 沉稳 | 严肃 | 温柔 | 舒缓
+        )
+      | # 包裹开始
+        (?P<d_wrapopen> 强调 )
+      | # 轻声：既可能是持续音量切换，也可能是 [轻声]…[/轻声] 包裹
+        (?P<d_soft> 轻声 )
+      | # 包裹结束：/强调 /轻声，以及任何 [/语气] 这类冗余闭合都静默吃掉
+        (?P<d_wrapclose> / \s* (?: 强调 | 轻声 | 语气 | 语调 | 情绪 | 情感
+                              | 声音 | 音色 | 角色 | 语速 | 速度 | 音量 | 音高 | 音调
+                              | tone | emotion | voice | rate | speed | volume | pitch | emphasis | soft ) )
+    )
+    \s* [\]］】]
+"""
 
+DIRECTIVE_RE = re.compile(_DIRECTIVE_RE, re.IGNORECASE | re.VERBOSE)
+
+# 一次扫描同时吃掉「停顿标签」与「指令标签」，保证文本切分绝对不重复也不遗漏
+COMBINED_TAG_RE = re.compile(
+    "(?:" + _BRACKET_PAUSE_RE + ")|(?:" + _SSML_PAUSE_RE + ")|(?:" + _DIRECTIVE_RE + ")",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# 对话前缀：晓晓： / 云健: / 女： / 男：
+_DIALOGUE_PREFIX_RE = re.compile(r"^\s*([\u4e00-\u9fffA-Za-z]{1,6})\s*[：:]\s*")
+
+# 句末终止标点（判断是否可安全断句 / 是否已结束一句）
+SENTENCE_END_CHARS = "。！？!?"
+CLOSING_CHARS = "”’\"'）)】》」』…"
+TRAILING_GAP_CHARS = SENTENCE_END_CHARS + "：:；;…" + CLOSING_CHARS
+
+# 标题识别
+HEADING_PATTERNS = [
+    re.compile(r"^第\s*[一二三四五六七八九十百千零两0-9]+\s*[章节篇部讲节回卷]"),
+    re.compile(r"^[一二三四五六七八九十]+\s*[、.．]"),
+    re.compile(r"^[（(]\s*[一二三四五六七八九十]+\s*[）)]"),
+    re.compile(r"^\d+(?:\.\d+){0,3}\s+\S+"),
+    re.compile(r"^[A-Za-z]?\s*[（(]?\d+[）)]?\s*[、.．]\s*\S+"),
+]
+
+# 一级章节标题（分章拆分用）：章 / 篇 / 部，或「一、」式
+CHAPTER_HEADING_PATTERNS = [
+    re.compile(r"^第\s*[一二三四五六七八九十百千零两0-9]+\s*[章篇部]"),
+    re.compile(r"^[一二三四五六七八九十]+\s*、"),
+]
+
+# 列表项识别（数字后紧跟数字的多级编号如 2.3.1 属于标题，不归列表）
+LIST_PATTERNS = [
+    re.compile(r"^\s*\d{1,2}\s*[.、)）]\s*(?![\d.．])\S+"),
+    re.compile(r"^\s*[•●▪◦◆◇■□‣·]\s*\S+"),
+    re.compile(r"^\s*[-—–]{1,2}\s+\S+"),
+    re.compile(r"^\s*\*\s+\S+"),
+    re.compile(r"^\s*[（(]\s*\d+\s*[）)]\s*\S+"),
+    re.compile(r"^\s*[a-zA-Z]\s*[.)）]\s+\S+"),
+]
+
+DECORATION_LINE_RE = re.compile(r"^\s*[-=_*—~·.・◆◇■□★☆#]{3,}\s*$")
+PAGE_NUMBER_RES = [
+    re.compile(r"^\s*[-—–_]{0,3}\s*\d{1,4}\s*[-—–_]{0,3}\s*$"),
+    re.compile(r"^\s*第\s*\d{1,4}\s*页\s*(?:[/／]\s*共?\s*\d{1,4}\s*页)?\s*$"),
+    re.compile(r"^\s*[Pp]age\s*\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?\s*$"),
+    re.compile(r"^\s*\d{1,4}\s*[/／]\s*\d{1,4}\s*$"),
+]
+
+# 清洗时需要剔除的控制字符（保留 \n \t）
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
+_MULTI_SPACE_RE = re.compile(r"[ \t\u00a0\u3000]{2,}")
+_MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+
+
+# ---------------------------------------------------------------------------
+# 数据结构
+# ---------------------------------------------------------------------------
+@dataclass
+class Segment:
+    """合成事件：语音块或静音块。
+
+    V2.0 起每个语音块自带完整的发声参数，可按块切换播音员、语速、音量、音高，
+    因此「多角色混读」不需要拆成多个任务，一条时间轴就够。
+    """
+
+    type: str                     # "speech" | "pause"
+    text: str = ""
+    role: str = _ROLE_PARAGRAPH
+    duration_ms: int = 0
+    # 同一自然段被超长保护切开时，用 group 标识归属，便于块间只留极短过渡
+    group: int = 0
+    manual: bool = False
+    # --- V2.0 ---
+    voice_id: Optional[str] = None   # None 表示沿用面板选定的默认音色
+    rate: Optional[float] = None     # 语速倍率，叠加在面板倍率之上
+    volume: str = "+0%"
+    pitch: str = "+0Hz"
+    # 分章拆分时的归属信息
+    chapter_index: int = 0
+    chapter_title: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        data: Dict[str, Any] = {
+            "type": self.type,
+            "role": self.role,
+            "group": self.group,
+            "chapter_index": self.chapter_index,
+            "chapter_title": self.chapter_title,
+        }
+        if self.type == "speech":
+            data["text"] = self.text
+            data["chars"] = len(self.text)
+            data["voice_id"] = self.voice_id
+            data["rate"] = self.rate if self.rate is not None else 1.0
+            data["volume"] = self.volume
+            data["pitch"] = self.pitch
+        else:
+            data["duration_ms"] = self.duration_ms
+            data["manual"] = self.manual
+        return data
+
+
+@dataclass
+class SpeechContext:
+    """当前生效的发声上下文（持续切换型标签累积在这里）。"""
+
+    voice_id: Optional[str] = None
+    rate: float = 1.0
+    volume: int = 0
+    pitch: int = 0
+    tone: str = ""
+
+    def clone(self) -> "SpeechContext":
+        return SpeechContext(
+            voice_id=self.voice_id,
+            rate=self.rate,
+            volume=self.volume,
+            pitch=self.pitch,
+            tone=self.tone,
+        )
+
+    def reset(self) -> None:
+        self.voice_id = None
+        self.rate = 1.0
+        self.volume = 0
+        self.pitch = 0
+        self.tone = ""
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "voice_id": self.voice_id,
+            "rate": round(self.rate, 3),
+            "volume": self.volume,
+            "pitch": self.pitch,
+            "tone": self.tone,
+        }
+
+
+@dataclass
+class ChapterBlock:
+    """分章拆分结果。index=0 表示首个章节标题之前的「前言」。"""
+
+    index: int
+    title: str
+    text: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"index": self.index, "title": self.title, "text": self.text}
+
+
+# ---------------------------------------------------------------------------
+# 清洗
+# ---------------------------------------------------------------------------
+def _strip_invisible(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _ZERO_WIDTH_RE.sub("", text)
+    text = _CONTROL_RE.sub("", text)
+    # 全角空格统一为半角，便于后续折叠
+    text = text.replace("\u3000", " ")
+    return text
+
+
+def is_decoration_line(line: str) -> bool:
+    return bool(DECORATION_LINE_RE.match(line))
+
+
+def is_page_number_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 24:
+        return False
+    return any(p.match(stripped) for p in PAGE_NUMBER_RES)
+
+
+def _normalize_spaces(line: str) -> str:
+    line = _MULTI_SPACE_RE.sub(" ", line)
+    return line.strip()
+
+
+def strip_control_tags(text: str) -> str:
+    """移除全部控制标签（停顿 + 指令），只留真正会被朗读的文字。"""
+    if not text:
+        return ""
+    return COMBINED_TAG_RE.sub("", text)
+
+
+def effective_char_count(text: str) -> int:
+    """有效字数：剔除全部控制标签与空白后的字符数。"""
+    return len(re.sub(r"\s", "", strip_control_tags(text or "")))
+
+
+def detect_role(
+    text: str,
+    style_name: Optional[str] = None,
+    *,
+    is_first_block: bool = False,
+) -> str:
+    """判定一个文本块的语义角色：heading / list_item / paragraph。"""
+    style = (style_name or "").strip()
+    low = style.lower()
+    if style:
+        if "heading" in low or "标题" in style or low.startswith("title") or "subtitle" in low:
+            return _ROLE_HEADING
+        if "list" in low or "列表" in style:
+            return _ROLE_LIST
+
+    body = text.strip()
+    if not body:
+        return _ROLE_PARAGRAPH
+    body_no_pause = strip_control_tags(body).strip()
+    # 整行只有控制标签时，它属于节奏/角色控制而不是标题/列表
+    if not body_no_pause:
+        return _ROLE_PARAGRAPH
+
+    if any(p.match(body_no_pause) for p in LIST_PATTERNS):
+        return _ROLE_LIST
+
+    # 首个短行且无句末标点 —— 视作文档标题
+    compact_len = len(re.sub(r"\s", "", body_no_pause))
+    if is_first_block and compact_len <= 35 and not _ends_with_sentence(body_no_pause):
+        return _ROLE_HEADING
+
+    if compact_len <= 35 and not any(ch in body_no_pause for ch in "。！？!?"):
+        if any(p.match(body_no_pause) for p in HEADING_PATTERNS):
+            return _ROLE_HEADING
+        # 很短且没有标点的独立行，通常是 Word 里手打的标题
+        if compact_len <= 20 and "\n" not in body_no_pause:
+            return _ROLE_HEADING
+
+    return _ROLE_PARAGRAPH
+
+
+def _ends_with_sentence(text: str) -> bool:
+    stripped = strip_control_tags(text).rstrip()
+    stripped = stripped.rstrip(" \t")
+    if not stripped:
+        return True
+    return stripped[-1] in TRAILING_GAP_CHARS
+
+
+def _strict_structure_match(text: str) -> bool:
+    """严格结构匹配：命中标题或列表的固定编号模式。"""
+    body = strip_control_tags(text).strip()
+    if not body:
+        return False
+    return any(p.match(body) for p in HEADING_PATTERNS) or any(
+        p.match(body) for p in LIST_PATTERNS
+    )
+
+
+def clean_text(
+    raw: str,
+    *,
+    keep_blank_lines: bool = True,
+    normalize_pauses: bool = True,
+) -> str:
+    """中文文本智能清洗主入口。
+
+    ``normalize_pauses=True`` 时把 ``[pause]`` / ``[break 2s]`` /
+    ``<break time="1s"/>`` 等异构停顿标签统一改写成 ``[停顿 X秒]``，
+    用户点「智能清洗」后所见即所得。指令标签原样保留（它们是用户意图）。
+    """
+    if not raw:
+        return ""
+    text = _strip_invisible(raw)
+    if normalize_pauses:
+        # 先规范化再分行，避免长短不一的标签影响换行合并判定
+        text = normalize_pause_tokens(text)
+
+    out: List[str] = []
+    prev_blank = True  # 开头视为上一行是空行，不做合并
+
+    for raw_line in text.split("\n"):
+        line = _normalize_spaces(raw_line)
+        if not line:
+            prev_blank = True
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        if is_decoration_line(line) or is_page_number_line(line):
+            continue
+
+        # 段内异常换行合并：上一行不是标题/列表、未以句末标点结束，且中间没有空行
+        if out and out[-1] and not prev_blank:
+            prev = out[-1]
+            if (
+                not _ends_with_sentence(prev)
+                and not _strict_structure_match(prev)
+                and not _strict_structure_match(line)
+            ):
+                joiner = "" if _is_cjk_or_punct(prev[-1]) and _is_cjk_or_punct(line[0]) else " "
+                out[-1] = (prev + joiner + line).strip()
+                prev_blank = False
+                continue
+
+        out.append(line)
+        prev_blank = False
+
+    cleaned = "\n".join(out)
+    if not keep_blank_lines:
+        cleaned = "\n".join(l for l in cleaned.split("\n") if l.strip())
+    cleaned = _MULTI_NEWLINE_RE.sub("\n\n", cleaned).strip()
+    return cleaned
+
+
+def _is_cjk_or_punct(ch: str) -> bool:
+    if not ch:
+        return False
+    code = ord(ch)
+    if 0x4E00 <= code <= 0x9FFF:
+        return True
+    if 0x3000 <= code <= 0x303F:
+        return True
+    if 0xFF00 <= code <= 0xFFEF:
+        return True
+    return ch in "，。！？；：、（）【】《》“”‘’-—…"
+
+
+def count_pause_tokens(text: str) -> int:
+    return len(MANUAL_PAUSE_RE.findall(text or ""))
+
+
+# ---------------------------------------------------------------------------
+# 停顿标签解析
+# ---------------------------------------------------------------------------
 def parse_pause_match_ms(match: "re.Match[str]") -> int:
     """把一次停顿标记匹配解析为毫秒静音时长。
 
@@ -134,229 +525,6 @@ def parse_pause_match_ms(match: "re.Match[str]") -> int:
 
     return max(MANUAL_PAUSE_MIN_MS, min(MANUAL_PAUSE_MAX_MS, int(round(ms))))
 
-# 句末终止标点（判断是否可安全断句 / 是否已结束一句）
-SENTENCE_END_CHARS = "。！？!?"
-CLOSING_CHARS = "”’" '）)】》」』…'
-TRAILING_GAP_CHARS = SENTENCE_END_CHARS + ":：;；…" + CLOSING_CHARS
-
-# 标题识别
-HEADING_PATTERNS = [
-    re.compile(r"^第\s*[一二三四五六七八九十百千零两0-9]+\s*[章节篇部讲节回卷]"),
-    re.compile(r"^[一二三四五六七八九十]+\s*[、.．]"),
-    re.compile(r"^[（(]\s*[一二三四五六七八九十]+\s*[）)]"),
-    re.compile(r"^\d+(?:\.\d+){0,3}\s+\S+"),
-    re.compile(r"^[A-Za-z]?\s*[（(]?\d+[）)]?\s*[、.．]\s*\S+"),
-]
-
-# 列表项识别（数字后紧跟数字的多级编号如 2.3.1 属于标题，不归列表）
-LIST_PATTERNS = [
-    re.compile(r"^\s*\d{1,2}\s*[.、)）]\s*(?![\d.．])\S+"),
-    re.compile(r"^\s*[•●▪◦◆◇■□‣·]\s*\S+"),
-    re.compile(r"^\s*[-—–]{1,2}\s+\S+"),
-    re.compile(r"^\s*\*\s+\S+"),
-    re.compile(r"^\s*[（(]\s*\d+\s*[）)]\s*\S+"),
-    re.compile(r"^\s*[a-zA-Z]\s*[.)）]\s+\S+"),
-]
-
-DECORATION_LINE_RE = re.compile(r"^\s*[-=_*—~·.・◆◇■□★☆#]{3,}\s*$")
-PAGE_NUMBER_RES = [
-    re.compile(r"^\s*[-—–_]{0,3}\s*\d{1,4}\s*[-—–_]{0,3}\s*$"),
-    re.compile(r"^\s*第\s*\d{1,4}\s*页\s*(?:[/／]\s*共?\s*\d{1,4}\s*页)?\s*$"),
-    re.compile(r"^\s*[Pp]age\s*\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?\s*$"),
-    re.compile(r"^\s*\d{1,4}\s*[/／]\s*\d{1,4}\s*$"),
-]
-
-# 清洗时需要剔除的控制字符（保留 \n \t）
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
-_MULTI_SPACE_RE = re.compile(r"[ \t\u00a0\u3000]{2,}")
-_MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
-
-
-@dataclass
-class Segment:
-    """合成事件：语音块或静音块。"""
-
-    type: str                     # "speech" | "pause"
-    text: str = ""
-    role: str = _ROLE_PARAGRAPH
-    duration_ms: int = 0
-    # 同一自然段被超长保护切开时，用 group 标识归属，便于块间只留极短过渡
-    group: int = 0
-    manual: bool = False
-
-    def to_dict(self) -> Dict[str, Any]:
-        data: Dict[str, Any] = {"type": self.type, "role": self.role, "group": self.group}
-        if self.type == "speech":
-            data["text"] = self.text
-            data["chars"] = len(self.text)
-        else:
-            data["duration_ms"] = self.duration_ms
-            data["manual"] = self.manual
-        return data
-
-
-# ---------------------------------------------------------------------------
-# 清洗
-# ---------------------------------------------------------------------------
-def _strip_invisible(text: str) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = _ZERO_WIDTH_RE.sub("", text)
-    text = _CONTROL_RE.sub("", text)
-    # 全角空格统一为半角，便于后续折叠
-    text = text.replace("\u3000", " ")
-    return text
-
-
-def is_decoration_line(line: str) -> bool:
-    return bool(DECORATION_LINE_RE.match(line))
-
-
-def is_page_number_line(line: str) -> bool:
-    stripped = line.strip()
-    if not stripped or len(stripped) > 24:
-        return False
-    return any(p.match(stripped) for p in PAGE_NUMBER_RES)
-
-
-def _normalize_spaces(line: str) -> str:
-    line = _MULTI_SPACE_RE.sub(" ", line)
-    return line.strip()
-
-
-def detect_role(
-    text: str,
-    style_name: Optional[str] = None,
-    *,
-    is_first_block: bool = False,
-) -> str:
-    """判定一个文本块的语义角色：heading / list_item / paragraph。"""
-    style = (style_name or "").strip()
-    low = style.lower()
-    if style:
-        if "heading" in low or "标题" in style or low.startswith("title") or "subtitle" in low:
-            return _ROLE_HEADING
-        if "list" in low or "列表" in style:
-            return _ROLE_LIST
-
-    body = text.strip()
-    if not body:
-        return _ROLE_PARAGRAPH
-    body_no_pause = MANUAL_PAUSE_RE.sub("", body).strip()
-    # 整行只有手动停顿标记时，它属于节奏控制而不是标题/列表
-    if not body_no_pause:
-        return _ROLE_PARAGRAPH
-
-    if any(p.match(body_no_pause) for p in LIST_PATTERNS):
-        return _ROLE_LIST
-
-    # 首个短行且无句末标点 —— 视作文档标题
-    compact_len = len(re.sub(r"\s", "", body_no_pause))
-    if is_first_block and compact_len <= 35 and not _ends_with_sentence(body_no_pause):
-        return _ROLE_HEADING
-
-    if compact_len <= 35 and not any(ch in body_no_pause for ch in "。！？!?"):
-        if any(p.match(body_no_pause) for p in HEADING_PATTERNS):
-            return _ROLE_HEADING
-        # 很短且没有标点的独立行，通常是 Word 里手打的标题
-        if compact_len <= 20 and "\n" not in body_no_pause:
-            return _ROLE_HEADING
-
-    return _ROLE_PARAGRAPH
-
-
-def _ends_with_sentence(text: str) -> bool:
-    stripped = MANUAL_PAUSE_RE.sub("", text).rstrip()
-    stripped = stripped.rstrip(" \t")
-    if not stripped:
-        return True
-    return stripped[-1] in TRAILING_GAP_CHARS
-
-
-def _strict_structure_match(text: str) -> bool:
-    """严格结构匹配：命中标题或列表的固定编号模式。"""
-    body = MANUAL_PAUSE_RE.sub("", text).strip()
-    if not body:
-        return False
-    return any(p.match(body) for p in HEADING_PATTERNS) or any(
-        p.match(body) for p in LIST_PATTERNS
-    )
-
-
-def clean_text(
-    raw: str,
-    *,
-    keep_blank_lines: bool = True,
-    normalize_pauses: bool = True,
-) -> str:
-    """中文文本智能清洗主入口。
-
-    ``normalize_pauses=True`` 时把 ``[pause]`` / ``[break 2s]`` /
-    ``<break time="1s"/>`` 等异构停顿标签统一改写成 ``[停顿 X秒]``，
-    用户点「智能清洗」后所见即所得。
-    """
-    if not raw:
-        return ""
-    text = _strip_invisible(raw)
-    if normalize_pauses:
-        # 先规范化再分行，避免长短不一的标签影响换行合并判定
-        text = normalize_pause_tokens(text)
-
-    out: List[str] = []
-    first_content_seen = False
-    prev_blank = True  # 开头视为上一行是空行，不做合并
-
-    for raw_line in text.split("\n"):
-        line = _normalize_spaces(raw_line)
-        if not line:
-            prev_blank = True
-            if out and out[-1] != "":
-                out.append("")
-            continue
-        if is_decoration_line(line) or is_page_number_line(line):
-            continue
-
-        # 段内异常换行合并：上一行不是标题/列表、未以句末标点结束，且中间没有空行
-        if out and out[-1] and not prev_blank:
-            prev = out[-1]
-            if (
-                not _ends_with_sentence(prev)
-                and not _strict_structure_match(prev)
-                and not _strict_structure_match(line)
-            ):
-                joiner = "" if _is_cjk_or_punct(prev[-1]) and _is_cjk_or_punct(line[0]) else " "
-                out[-1] = (prev + joiner + line).strip()
-                first_content_seen = True
-                prev_blank = False
-                continue
-
-        out.append(line)
-        first_content_seen = True
-        prev_blank = False
-
-    cleaned = "\n".join(out)
-    if not keep_blank_lines:
-        cleaned = "\n".join(l for l in cleaned.split("\n") if l.strip())
-    cleaned = _MULTI_NEWLINE_RE.sub("\n\n", cleaned).strip()
-    return cleaned
-
-
-def _is_cjk_or_punct(ch: str) -> bool:
-    if not ch:
-        return False
-    code = ord(ch)
-    if 0x4E00 <= code <= 0x9FFF:
-        return True
-    if 0x3000 <= code <= 0x303F:
-        return True
-    if 0xFF00 <= code <= 0xFFEF:
-        return True
-    return ch in "，。！？；：、（）【】《》“”‘’-—…"
-
-
-def count_pause_tokens(text: str) -> int:
-    return len(MANUAL_PAUSE_RE.findall(text or ""))
-
 
 def split_by_manual_pause(text: str) -> List[Tuple[str, Optional[int]]]:
     """把一段文本拆成 [(文字, 其后的手动停顿时长ms 或 None), ...]。
@@ -385,7 +553,6 @@ def normalize_pause_tokens(text: str, *, keep_spacing: bool = True) -> str:
         return format_pause_token(parse_pause_match_ms(match))
 
     return MANUAL_PAUSE_RE.sub(_repl, text)
-
 
 
 # ---------------------------------------------------------------------------
@@ -458,7 +625,176 @@ def _find_comma_cut(text: str, lo: int, hi: int) -> Optional[int]:
 
 
 # ---------------------------------------------------------------------------
-# 停顿编排
+# 指令标签词法扫描
+# ---------------------------------------------------------------------------
+def _parse_number(raw: str) -> Optional[float]:
+    """从 ``0.85x`` / ``85%`` / ``+3Hz`` / ``1.2倍`` 里取出数值。"""
+    if raw is None:
+        return None
+    text = str(raw).strip().replace(" ", "")
+    if not text:
+        return None
+    text = text.replace("倍速", "").replace("倍", "")
+    for suffix in ("hz", "Hz", "HZ", "x", "X", "％", "%"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    try:
+        return float(text)
+    except ValueError:
+        # 「加 3」「减 2」这类宽松写法
+        m = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+        if m:
+            try:
+                val = float(m.group(0))
+            except ValueError:
+                return None
+            if "减" in raw or "降" in raw:
+                return -abs(val)
+            return val
+        return None
+
+
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, value))
+
+
+def _resolve_scale(raw: str) -> Optional[float]:
+    """语速值解析：支持 0.85x / 1.2 / 120% / 慢速 / 快速。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    alias = RATE_ALIASES.get(text)
+    if alias is not None:
+        return alias
+    num = _parse_number(text)
+    if num is None:
+        return None
+    # 「x」「倍」是明确的倍数写法，直接当语速用；只有纯数字/百分比才按 120% 折算
+    explicit_scale = bool(re.search(r"[xX倍]\s*$", text))
+    if not explicit_scale and num > 3.0:
+        num = num / 100.0
+    return round(_clamp(num, RATE_MIN, RATE_MAX), 3)
+
+
+def _resolve_volume(raw: str) -> Optional[int]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    alias = VOLUME_ALIASES.get(text)
+    if alias is not None:
+        return alias
+    num = _parse_number(text)
+    if num is None:
+        return None
+    return int(round(_clamp(num, -50, 50)))
+
+
+def _resolve_pitch(raw: str) -> Optional[int]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    num = _parse_number(text)
+    if num is None:
+        return None
+    return int(round(_clamp(num, -15, 15)))
+
+
+def _has_closing_soft(text: str) -> bool:
+    return bool(re.search(r"[\[［【]\s*/\s*轻声\s*[\]］】]", text))
+
+
+# ---------------------------------------------------------------------------
+# 分章拆分
+# ---------------------------------------------------------------------------
+def is_chapter_heading(text: str, role: Optional[str] = None) -> bool:
+    """是否为一级章节标题（用于「按一级标题拆分」）。"""
+    body = strip_control_tags(text).strip()
+    if not body:
+        return False
+    if role is not None and role != _ROLE_HEADING:
+        return False
+    if any(p.match(body) for p in CHAPTER_HEADING_PATTERNS):
+        return True
+    # 无编号但被判为标题、且很短的行，不作为章节切点（避免过度拆分）
+    return False
+
+
+def split_by_chapter(
+    text: str,
+    *,
+    blocks: Optional[Sequence[Tuple[str, str]]] = None,
+) -> List[ChapterBlock]:
+    """按一级标题拆分正文。
+
+    返回空列表表示「不足以分章」（没有命中任何章节标题，或只命中 1 个
+    且前面没有实质内容），调用方应回退为单文件输出。
+    """
+    if blocks is None:
+        blocks = iter_blocks(text or "")
+
+    chapters: List[ChapterBlock] = []
+    current_title: Optional[str] = None
+    current_index = 0
+    buffer: List[str] = []
+    preface: List[str] = []
+
+    def _flush() -> None:
+        nonlocal buffer, current_title, current_index
+        if current_title is None:
+            preface.extend(buffer)
+        else:
+            chapters.append(
+                ChapterBlock(
+                    index=current_index,
+                    title=current_title,
+                    text="\n".join(buffer).strip(),
+                )
+            )
+        buffer = []
+
+    for block_text, role in blocks:
+        body = block_text.strip()
+        if not body:
+            continue
+        if is_chapter_heading(body, role):
+            _flush()
+            current_index += 1
+            current_title = strip_control_tags(body).strip()
+            buffer = [body]
+            continue
+        buffer.append(body)
+
+    _flush()
+
+    if not chapters:
+        return []
+
+    real = [c for c in chapters if c.text.strip()]
+    if len(real) < 2:
+        return []
+
+    result: List[ChapterBlock] = []
+    preface_text = "\n".join(preface).strip()
+    if preface_text:
+        result.append(ChapterBlock(index=0, title="前言", text=preface_text))
+    result.extend(real)
+    return result
+
+
+def chapter_filename_stem(chapter: ChapterBlock, *, total: int) -> str:
+    """生成 ``01_第一章_项目背景`` 这样的文件名主干。"""
+    width = max(2, len(str(max(total, 1))))
+    seq = "00" if chapter.index == 0 else str(chapter.index).zfill(width)
+    title = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", chapter.title).strip("_") or "未命名"
+    title = re.sub(r"\s+", "_", title)
+    if len(title) > 40:
+        title = title[:40]
+    return f"{seq}_{title}"
+
+
+# ---------------------------------------------------------------------------
+# 停顿编排 + 指令解析（统一流水线）
 # ---------------------------------------------------------------------------
 def _pause_for_role(role: str, profile: Dict[str, int]) -> int:
     if role == _ROLE_HEADING:
@@ -483,14 +819,168 @@ def iter_blocks(text: str) -> List[Tuple[str, str]]:
     return blocks
 
 
+def _iter_tokens(text: str) -> Iterable[Tuple[str, Any]]:
+    """把一段文本切成 ('text', str) / ('pause', ms) / ('directive', match) 序列。"""
+    pos = 0
+    for match in COMBINED_TAG_RE.finditer(text):
+        if match.start() > pos:
+            chunk = text[pos:match.start()]
+            if chunk:
+                yield ("text", chunk)
+        groups = match.groupdict()
+        if groups.get("tag") or groups.get("tag2"):
+            yield ("pause", parse_pause_match_ms(match))
+        else:
+            yield ("directive", match)
+        pos = match.end()
+    tail = text[pos:]
+    if tail:
+        yield ("text", tail)
+
+
+def _apply_directive(
+    match: "re.Match[str]",
+    ctx: SpeechContext,
+    stack: List[SpeechContext],
+    *,
+    soft_wrap_mode: bool,
+) -> None:
+    """把一条指令标签应用到发声上下文。"""
+    g = match.groupdict()
+
+    def _val(key: str) -> str:
+        return (g.get(key) or "").strip()
+
+    if g.get("d_reset"):
+        ctx.reset()
+        return
+
+    if g.get("d_resetone"):
+        raw = _val("d_resetone")
+        if "声音" in raw or "音色" in raw:
+            ctx.voice_id = None
+        elif any(k in raw for k in ("语速", "速度", "节奏")):
+            ctx.rate = 1.0
+        elif "音量" in raw:
+            ctx.volume = 0
+        elif any(k in raw for k in ("音高", "音调")):
+            ctx.pitch = 0
+        elif any(k in raw for k in ("语气", "语调")):
+            ctx.rate, ctx.volume, ctx.pitch, ctx.tone = 1.0, 0, 0, ""
+        return
+
+    if g.get("d_voicekw"):
+        resolved = resolve_voice_token(_val("d_voiceval"))
+        if resolved is None:
+            return  # 无法识别的名字：忽略，绝不把标签读出来
+        ctx.voice_id = resolved or None
+        return
+
+    if g.get("d_tonekw"):
+        name = _val("d_toneval")
+        preset = TONE_PRESETS.get(name) or TONE_PRESETS.get(name.lower())
+        if preset is None:
+            return
+        ctx.rate = float(preset["rate"])
+        ctx.volume = int(preset["volume"])
+        ctx.pitch = int(preset["pitch"])
+        ctx.tone = name
+        return
+
+    if g.get("d_ratekw"):
+        scale = _resolve_scale(_val("d_rateval"))
+        if scale is not None:
+            ctx.rate = scale
+        return
+
+    if g.get("d_volkw"):
+        vol = _resolve_volume(_val("d_volval"))
+        if vol is not None:
+            ctx.volume = vol
+        return
+
+    if g.get("d_pitchkw"):
+        hz = _resolve_pitch(_val("d_pitchval"))
+        if hz is not None:
+            ctx.pitch = hz
+        return
+
+    if g.get("d_gender"):
+        raw = _val("d_gender").lower()
+        resolved = resolve_voice_token(raw)
+        if resolved is not None:
+            ctx.voice_id = resolved or None
+        return
+
+    if g.get("d_alias"):
+        name = _val("d_alias")
+        if name in RATE_ALIASES:
+            ctx.rate = RATE_ALIASES[name]
+        elif name in VOLUME_ALIASES:
+            ctx.volume = VOLUME_ALIASES[name]
+        else:
+            preset = TONE_PRESETS.get(name)
+            if preset:
+                ctx.rate = float(preset["rate"])
+                ctx.volume = int(preset["volume"])
+                ctx.pitch = int(preset["pitch"])
+                ctx.tone = name
+        return
+
+    if g.get("d_wrapopen"):
+        stack.append(ctx.clone())
+        ctx.rate = round(_clamp(ctx.rate * EMPHASIS_EFFECT["rate"], RATE_MIN, RATE_MAX), 3)
+        ctx.volume = int(_clamp(ctx.volume + EMPHASIS_EFFECT["volume"], -50, 50))
+        ctx.pitch = int(_clamp(ctx.pitch + EMPHASIS_EFFECT["pitch"], -15, 15))
+        return
+
+    if g.get("d_soft"):
+        if soft_wrap_mode:
+            stack.append(ctx.clone())
+            ctx.rate = round(_clamp(ctx.rate * SOFT_EFFECT["rate"], RATE_MIN, RATE_MAX), 3)
+            ctx.volume = int(_clamp(ctx.volume + SOFT_EFFECT["volume"], -50, 50))
+            ctx.pitch = int(_clamp(ctx.pitch + SOFT_EFFECT["pitch"], -15, 15))
+        else:
+            ctx.volume = int(SOFT_EFFECT["volume"])
+        return
+
+    if g.get("d_wrapclose"):
+        if stack:
+            restored = stack.pop()
+            ctx.voice_id = restored.voice_id
+            ctx.rate = restored.rate
+            ctx.volume = restored.volume
+            ctx.pitch = restored.pitch
+            ctx.tone = restored.tone
+        return
+
+
+def _apply_dialogue_prefix(
+    body: str, ctx: SpeechContext
+) -> Tuple[str, bool]:
+    """识别行首 ``晓晓：`` / ``女：`` 式的角色前缀，返回 (剥离后的文本, 是否命中)。"""
+    hit = _DIALOGUE_PREFIX_RE.match(body)
+    if not hit:
+        return body, False
+    name = hit.group(1)
+    resolved = resolve_voice_token(name)
+    if resolved is None:
+        return body, False
+    ctx.voice_id = resolved or None
+    return body[hit.end():], True
+
+
 def build_segments(
     text: str,
     *,
     auto_pause: bool = True,
     pause_profile: Optional[Dict[str, int]] = None,
     blocks: Optional[Sequence[Tuple[str, str]]] = None,
+    parse_dialogue_prefix: bool = False,
+    chapter_index: int = 0,
+    chapter_title: str = "",
 ) -> List[Segment]:
-    """把文本编排为有序事件列表。"""
+    """把文本编排为有序事件列表（V2.0：含多角色与局部语速/语气）。"""
     profile = dict(DEFAULT_PAUSE_PROFILE)
     if pause_profile:
         for k in ("heading", "paragraph", "list"):
@@ -501,15 +991,61 @@ def build_segments(
         blocks = iter_blocks(text)
 
     segments: List[Segment] = []
+    ctx = SpeechContext()
+    stack: List[SpeechContext] = []
     group_id = 0
     last_was_pause = True  # 开头不补停顿
 
-    def push_speech(chunk: str, role: str, group: int, manual: bool = False) -> None:
-        nonlocal last_was_pause
+    soft_wrap_mode = _has_closing_soft(text or "")
+
+    def _speech_from_ctx(chunk: str, role: str, group: int) -> Segment:
+        return Segment(
+            type="speech",
+            text=chunk,
+            role=role,
+            group=group,
+            voice_id=ctx.voice_id,
+            rate=round(ctx.rate, 3),
+            volume=f"{int(ctx.volume):+d}%",
+            pitch=f"{int(ctx.pitch):+d}Hz",
+            chapter_index=chapter_index,
+            chapter_title=chapter_title,
+        )
+
+    def push_speech(chunk: str, role: str) -> None:
+        nonlocal last_was_pause, group_id
         chunk = chunk.strip()
         if not chunk:
             return
-        segments.append(Segment(type="speech", text=chunk, role=role, group=group, manual=manual))
+        # 角色切换处自动补一段柔和的换人停顿（中间没有显式停顿时才补）
+        if (
+            segments
+            and segments[-1].type == "speech"
+            and segments[-1].voice_id != ctx.voice_id
+        ):
+            segments.append(
+                Segment(
+                    type="pause",
+                    duration_ms=VOICE_SWITCH_GAP_MS,
+                    role=role,
+                    chapter_index=chapter_index,
+                    chapter_title=chapter_title,
+                )
+            )
+        pieces = split_long_text(chunk)
+        for i, piece in enumerate(pieces):
+            group_id += 1
+            segments.append(_speech_from_ctx(piece, role, group_id))
+            if i < len(pieces) - 1:
+                segments.append(
+                    Segment(
+                        type="pause",
+                        duration_ms=SEGMENT_JOIN_GAP_MS,
+                        role=role,
+                        chapter_index=chapter_index,
+                        chapter_title=chapter_title,
+                    )
+                )
         last_was_pause = False
 
     def push_pause(ms: int, *, manual: bool = False, force: bool = False) -> None:
@@ -521,7 +1057,15 @@ def build_segments(
             segments.pop()
         if last_was_pause and not force:
             return
-        segments.append(Segment(type="pause", duration_ms=int(ms), manual=manual))
+        segments.append(
+            Segment(
+                type="pause",
+                duration_ms=int(ms),
+                manual=manual,
+                chapter_index=chapter_index,
+                chapter_title=chapter_title,
+            )
+        )
         last_was_pause = True
 
     for block_text, role in blocks:
@@ -529,23 +1073,42 @@ def build_segments(
         if not body:
             continue
 
-        parts = split_by_manual_pause(body)
+        if parse_dialogue_prefix:
+            body, _ = _apply_dialogue_prefix(body, ctx)
+
+        buffer: List[str] = []
         had_manual_tail = False
-        for chunk, pause_ms in parts:
-            chunk_clean = chunk.strip()
-            if chunk_clean:
-                pieces = split_long_text(chunk_clean)
-                for i, piece in enumerate(pieces):
-                    group_id += 1
-                    push_speech(piece, role, group_id)
-                    if i < len(pieces) - 1:
-                        # 超长段内部：仅极短过渡，保持无缝连贯
-                        push_pause(SEGMENT_JOIN_GAP_MS, force=False)
-            if pause_ms is not None:
-                push_pause(pause_ms, manual=True, force=True)
+
+        def flush(block_role: str = role) -> None:
+            joined = "".join(buffer).strip()
+            buffer.clear()
+            if joined:
+                push_speech(joined, block_role)
+
+        for kind, payload in _iter_tokens(body):
+            if kind == "text":
+                buffer.append(payload)
+            elif kind == "pause":
+                flush()
+                push_pause(int(payload), manual=True, force=True)
                 had_manual_tail = True
-            else:
+            else:  # directive
+                flush()
+                _apply_directive(
+                    payload, ctx, stack, soft_wrap_mode=soft_wrap_mode
+                )
                 had_manual_tail = False
+
+        flush()
+
+        # 起止上下文在块结束时不能残留包裹状态，避免影响下一段
+        while stack:
+            restored = stack.pop()
+            ctx.voice_id = restored.voice_id
+            ctx.rate = restored.rate
+            ctx.volume = restored.volume
+            ctx.pitch = restored.pitch
+            ctx.tone = restored.tone
 
         if auto_pause and not had_manual_tail:
             push_pause(_pause_for_role(role, profile), manual=False)
@@ -571,6 +1134,8 @@ def merge_segments_for_synthesis(
                 duration_ms=min(max_pause_ms, merged[-1].duration_ms + seg.duration_ms),
                 manual=merged[-1].manual or seg.manual,
                 role=seg.role,
+                chapter_index=seg.chapter_index,
+                chapter_title=seg.chapter_title,
             )
         else:
             merged.append(seg)
@@ -603,11 +1168,12 @@ def mark_pauses(
             if pause_profile.get(k) is not None:
                 profile[k] = int(pause_profile[k])
 
+    normalized = normalize_pause_tokens(text or "")
     if blocks is None:
-        blocks = iter_blocks(text)
+        blocks = iter_blocks(normalized)
 
     if not auto_pause:
-        return clean_text(text)
+        return clean_text(normalized)
 
     lines_out: List[str] = []
     for block_text, role in blocks:
@@ -635,21 +1201,33 @@ def text_stats(
     rate: float = 1.0,
     auto_pause: bool = True,
     pause_profile: Optional[Dict[str, int]] = None,
+    parse_dialogue_prefix: bool = False,
 ) -> Dict[str, Any]:
-    """字数、段数、手动停顿数与预计时长。"""
+    """字数、段数、手动停顿数与预计时长（全部忽略控制标签）。"""
     clean = text or ""
     manual_pauses = [parse_pause_match_ms(m) for m in MANUAL_PAUSE_RE.finditer(clean)]
 
-    without_tokens = MANUAL_PAUSE_RE.sub("", clean)
-    effective = re.sub(r"\s", "", without_tokens)
-    char_count = len(effective)
+    char_count = effective_char_count(clean)
 
     segments = build_segments(
-        clean, auto_pause=auto_pause, pause_profile=pause_profile
+        clean,
+        auto_pause=auto_pause,
+        pause_profile=pause_profile,
+        parse_dialogue_prefix=parse_dialogue_prefix,
     )
     blocks = iter_blocks(clean)
     pause_total = sum(s.duration_ms for s in segments if s.type == "pause")
     speech_chars = sum(len(s.text) for s in segments if s.type == "speech")
+
+    voice_ids: List[str] = []
+    for seg in segments:
+        if seg.type == "speech" and seg.voice_id and seg.voice_id not in voice_ids:
+            voice_ids.append(seg.voice_id)
+    has_default_voice = any(
+        seg.type == "speech" and not seg.voice_id for seg in segments
+    )
+    voice_count = len(voice_ids) + (1 if has_default_voice else 0)
+    voice_names = [voice_display_name(vid) for vid in voice_ids]
 
     try:
         speed = max(0.5, min(2.0, float(rate)))
@@ -672,6 +1250,10 @@ def text_stats(
         "auto_pause_ms": pause_total,
         "pause_count": sum(1 for s in segments if s.type == "pause"),
         "speech_segment_count": sum(1 for s in segments if s.type == "speech"),
+        "voice_count": voice_count,
+        "voice_ids": voice_ids,
+        "voice_names": voice_names,
+        "has_default_voice": has_default_voice,
         "estimated_seconds": round(total_seconds, 1),
         "estimated_label": format_duration(total_seconds),
     }

@@ -1,9 +1,9 @@
-"""全局配置：路径、播音员清单、停顿节奏预设。"""
+"""全局配置：路径、播音员清单、停顿节奏预设、指令标签参数（V2.0）。"""
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # ----------------------------------------------------------------------------
 # 路径
@@ -13,15 +13,26 @@ DATA_DIR = BASE_DIR / "data"
 PREVIEW_DIR = DATA_DIR / "previews"
 OUTPUT_DIR = DATA_DIR / "outputs"
 TMP_DIR = DATA_DIR / "tmp"
+SUBTITLE_DIR = DATA_DIR / "subtitles"
+ARCHIVE_DIR = DATA_DIR / "archives"
 HISTORY_FILE = DATA_DIR / "history.json"
 FRONTEND_DIR = BASE_DIR / "frontend"
 
-for _p in (DATA_DIR, PREVIEW_DIR, OUTPUT_DIR, TMP_DIR, HISTORY_FILE.parent):
+for _p in (
+    DATA_DIR,
+    PREVIEW_DIR,
+    OUTPUT_DIR,
+    TMP_DIR,
+    SUBTITLE_DIR,
+    ARCHIVE_DIR,
+    HISTORY_FILE.parent,
+):
     _p.mkdir(parents=True, exist_ok=True)
 
 # ----------------------------------------------------------------------------
 # 服务
 # ----------------------------------------------------------------------------
+VERSION = "2.0.0"
 HOST = os.environ.get("DOC2AUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DOC2AUDIO_PORT", "8000"))
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20MB
@@ -34,6 +45,7 @@ MAX_SEGMENT_CHARS = 600          # 自然段整段合成的字符上限
 SEGMENT_TARGET_MIN = 500         # 超长段安全切分的目标下界
 SEGMENT_TARGET_MAX = 600         # 超长段安全切分的目标上界
 SEGMENT_JOIN_GAP_MS = 120        # 超长段切分后的极小过渡
+VOICE_SWITCH_GAP_MS = 300        # 角色切换处的柔和换人停顿
 CONCURRENCY = 4                  # 受控并发
 MAX_RETRY = 3                    # 单块重试次数
 RETRY_BASE_DELAY = 1.2           # 指数退避基数（秒）
@@ -44,6 +56,22 @@ TRIM_THRESHOLD_DB = -48.0        # 静音判定阈值
 MP3_BITRATE = "128k"
 PREVIEW_TEXT = "各位好，这里是中文语音工坊的试听示例。晴天午后，风从窗边掠过，书页轻轻翻动，我们慢慢读一段文字。"
 PREVIEW_TTL_SECONDS = 30 * 24 * 3600
+
+# ----------------------------------------------------------------------------
+# 字幕
+# ----------------------------------------------------------------------------
+SUBTITLE_MIN_CHARS = 16          # 单条字幕优先下界
+SUBTITLE_MAX_CHARS = 22          # 单条字幕优先上界
+SUBTITLE_HARD_MAX = 26           # 绝不超出的硬上限
+SUBTITLE_MIN_DURATION_MS = 320   # 单条字幕最短停留
+SUBTITLE_FORMATS = ("srt", "lrc", "vtt")
+
+# ----------------------------------------------------------------------------
+# 批量队列
+# ----------------------------------------------------------------------------
+MAX_BATCH_FILES = 30
+BATCH_CONCURRENCY = 2
+BATCH_HISTORY_LIMIT = 40
 
 # ----------------------------------------------------------------------------
 # 播音员
@@ -134,6 +162,95 @@ RETIRED_VOICE_IDS = {
 
 VOICE_MAP: Dict[str, Dict[str, Any]] = {v["id"]: v for v in VOICES}
 DEFAULT_VOICE_ID = "zh-CN-XiaoxiaoNeural"
+DEFAULT_FEMALE_VOICE_ID = "zh-CN-XiaoxiaoNeural"
+DEFAULT_MALE_VOICE_ID = "zh-CN-YunjianNeural"
+
+#: 各文档格式在界面上显示的徽标
+FILE_TYPE_LABELS: Dict[str, str] = {
+    "doc": "DOC",
+    "docx": "DOCX",
+    "txt": "TXT",
+    "md": "MD",
+    "pptx": "PPTX",
+    "pdf": "PDF",
+    "text": "文本",
+}
+
+# 中文名 / 别名 / 完整 ID → 规范 voice_id
+VOICE_ALIASES: Dict[str, str] = {}
+for _v in VOICES:
+    VOICE_ALIASES[_v["name"].lower()] = _v["id"]
+    VOICE_ALIASES[_v["id"].lower()] = _v["id"]
+VOICE_ALIASES.update(
+    {
+        # 已下线音色的别名重定向，避免老脚本报错
+        "晓涵": "zh-CN-XiaobeiNeural",
+        "晓秋": "zh-CN-XiaoniNeural",
+        "云泽": "zh-CN-YunxiaNeural",
+        "xiaoxiao": "zh-CN-XiaoxiaoNeural",
+        "xiaoyi": "zh-CN-XiaoyiNeural",
+        "xiaobei": "zh-CN-XiaobeiNeural",
+        "xiaoni": "zh-CN-XiaoniNeural",
+        "yunjian": "zh-CN-YunjianNeural",
+        "yunxi": "zh-CN-YunxiNeural",
+        "yunyang": "zh-CN-YunyangNeural",
+        "yunxia": "zh-CN-YunxiaNeural",
+    }
+)
+
+# 恢复默认时使用的占位关键字
+VOICE_RESET_TOKENS = {
+    "",
+    "默认",
+    "缺省",
+    "default",
+    "reset",
+    "恢复默认",
+    "默认声音",
+    "默认音色",
+}
+GENDER_FEMALE_TOKENS = {"女声", "女", "女生", "female", "f", "woman"}
+GENDER_MALE_TOKENS = {"男声", "男", "男生", "male", "m", "man"}
+
+
+def resolve_voice_token(token: str) -> Optional[str]:
+    """把中文名 / 别名 / 完整 ID 解析为规范 voice_id。
+
+    返回 ``None`` 表示无法识别；返回空字符串 ``""`` 表示「恢复默认声音」。
+    """
+    raw = (token or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in VOICE_RESET_TOKENS or raw in VOICE_RESET_TOKENS:
+        return ""
+    if low in GENDER_FEMALE_TOKENS or raw in GENDER_FEMALE_TOKENS:
+        return DEFAULT_FEMALE_VOICE_ID
+    if low in GENDER_MALE_TOKENS or raw in GENDER_MALE_TOKENS:
+        return DEFAULT_MALE_VOICE_ID
+    hit = VOICE_ALIASES.get(low)
+    if hit:
+        return hit
+    if raw in RETIRED_VOICE_IDS:
+        return RETIRED_VOICE_IDS[raw]
+    return None
+
+
+def voice_display_name(voice_id: str) -> str:
+    """把 voice_id 转成中文显示名；未知 ID 原样返回。"""
+    raw = (voice_id or "").strip()
+    if not raw:
+        return ""
+    meta = VOICE_MAP.get(raw)
+    if meta:
+        return meta["name"]
+    redirected = RETIRED_VOICE_IDS.get(raw)
+    if redirected:
+        meta = VOICE_MAP.get(redirected)
+        if meta:
+            return meta["name"]
+    return raw
+
 
 # ----------------------------------------------------------------------------
 # 停顿节奏预设（毫秒）
@@ -165,7 +282,57 @@ DEFAULT_TAG_PAUSE_MS: Dict[str, int] = {
     "zh": 800,
 }
 
+# ----------------------------------------------------------------------------
+# 局部语速 / 音量 / 音高（模块五）
+# ----------------------------------------------------------------------------
+RATE_MIN = 0.6
+RATE_MAX = 1.6
+RATE_DEFAULT = 1.0
+RATE_ALIASES = {"慢速": 0.85, "中速": 1.0, "快速": 1.15, "很慢": 0.7, "很快": 1.3}
 
+VOLUME_MIN = -50
+VOLUME_MAX = 50
+VOLUME_DEFAULT = 0
+VOLUME_ALIASES = {"轻声": -15, "小声": -15, "响亮": 15, "大声": 15}
+
+PITCH_MIN = -15
+PITCH_MAX = 15
+PITCH_DEFAULT = 0
+
+# 语义化语气预设 → (语速倍率, 音量偏移%, 音高偏移Hz)
+# 说明：微软免费接口对 <mstts:express-as> 情绪标签不稳定，这里全部映射到
+# rate / volume / pitch 三个全音色 100% 稳定支持的参数上。
+TONE_PRESETS: Dict[str, Dict[str, float]] = {
+    "热情": {"rate": 1.06, "volume": 10, "pitch": 3},
+    "欢快": {"rate": 1.06, "volume": 10, "pitch": 3},
+    "沉稳": {"rate": 0.92, "volume": 5, "pitch": -3},
+    "严肃": {"rate": 0.92, "volume": 5, "pitch": -3},
+    "温柔": {"rate": 0.90, "volume": -5, "pitch": 1},
+    "舒缓": {"rate": 0.90, "volume": -5, "pitch": 1},
+    "播报": {"rate": 1.03, "volume": 8, "pitch": 0},
+    "新闻": {"rate": 1.03, "volume": 8, "pitch": 0},
+    "默认": {"rate": 1.0, "volume": 0, "pitch": 0},
+    "标准": {"rate": 1.0, "volume": 0, "pitch": 0},
+}
+
+# 包裹型标签的增量效果
+EMPHASIS_EFFECT = {"rate": 0.92, "volume": 12, "pitch": 2}
+SOFT_EFFECT = {"rate": 0.94, "volume": -15, "pitch": 0}
+
+# ----------------------------------------------------------------------------
+# PPT / PDF
+# ----------------------------------------------------------------------------
+PPTX_MODES = ("smart", "notes_only", "slides_and_notes")
+DEFAULT_SLIDE_PAUSE_MS = 1500
+SLIDE_PAUSE_LIMITS = (0, 5000)
+PDF_HEADER_SCAN_MIN_PAGES = 3
+PDF_HEADER_MAX_LEN = 40
+PDF_HEADER_REPEAT_RATIO = 0.5
+
+
+# ----------------------------------------------------------------------------
+# 工具函数
+# ----------------------------------------------------------------------------
 def clamp_pause(key: str, value: Any) -> int:
     """把用户传入的停顿值限制在合法区间。"""
     lo, hi = PAUSE_LIMITS.get(key, (100, 3000))
@@ -200,3 +367,51 @@ def rate_to_percent(rate: float) -> str:
     value = max(0.5, min(2.0, value))
     pct = int(round((value - 1.0) * 100))
     return f"{pct:+d}%"
+
+
+def clamp_rate(value: Any, default: float = RATE_DEFAULT) -> float:
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(RATE_MIN, min(RATE_MAX, round(val, 3)))
+
+
+def clamp_volume(value: Any) -> int:
+    try:
+        val = int(round(float(str(value).replace("%", "").strip())))
+    except (TypeError, ValueError):
+        return VOLUME_DEFAULT
+    return max(VOLUME_MIN, min(VOLUME_MAX, val))
+
+
+def clamp_pitch(value: Any) -> int:
+    try:
+        val = int(round(float(str(value).replace("hz", "").replace("Hz", "").strip())))
+    except (TypeError, ValueError):
+        return PITCH_DEFAULT
+    return max(PITCH_MIN, min(PITCH_MAX, val))
+
+
+def volume_to_str(pct: Any) -> str:
+    return f"{clamp_volume(pct):+d}%"
+
+
+def pitch_to_str(hz: Any) -> str:
+    return f"{clamp_pitch(hz):+d}Hz"
+
+
+def resolve_tone(name: str) -> Optional[Dict[str, float]]:
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    return TONE_PRESETS.get(raw) or TONE_PRESETS.get(raw.lower())
+
+
+def clamp_slide_pause(value: Any) -> int:
+    lo, hi = SLIDE_PAUSE_LIMITS
+    try:
+        val = int(round(float(value)))
+    except (TypeError, ValueError):
+        val = DEFAULT_SLIDE_PAUSE_MS
+    return max(lo, min(hi, val))

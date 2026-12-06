@@ -1,4 +1,4 @@
-"""异步任务管理：进度追踪、取消支持、历史记录持久化。"""
+"""异步任务管理：进度追踪、取消支持、字幕联动、分章拆分、批量队列、历史持久化。"""
 from __future__ import annotations
 
 import asyncio
@@ -8,26 +8,32 @@ import shutil
 import threading
 import time
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import config
+from . import config, subtitle_generator
 from .audio_merger import build_track, duration_ms, export_mp3
 from .text_processor import (
     Segment,
     build_segments,
+    chapter_filename_stem,
+    effective_char_count,
     merge_segments_for_synthesis,
+    split_by_chapter as split_chapters,
+    strip_control_tags,
     text_stats,
 )
-from .tts_engine import SynthesisCancelled, synthesize_segments
+from .tts_engine import SynthesisCancelled, TTSError, SegmentJob, synthesize_segments
 
 # 阶段常量
 STAGE_QUEUED = "queued"
 STAGE_PREPARING = "preparing"
 STAGE_SYNTHESIZING = "synthesizing"
 STAGE_MERGING = "merging"
+STAGE_SUBTITLING = "subtitling"
 STAGE_DONE = "done"
 STAGE_FAILED = "failed"
 STAGE_CANCELLED = "cancelled"
@@ -37,10 +43,26 @@ STAGE_LABELS = {
     STAGE_PREPARING: "正在清洗文本",
     STAGE_SYNTHESIZING: "正在合成语音",
     STAGE_MERGING: "正在无缝拼接 MP3",
+    STAGE_SUBTITLING: "正在生成字幕",
     STAGE_DONE: "完成",
     STAGE_FAILED: "生成失败",
     STAGE_CANCELLED: "已取消",
 }
+
+# 批量条目状态
+ITEM_PENDING = "pending"
+ITEM_RUNNING = "running"
+ITEM_DONE = "done"
+ITEM_FAILED = "failed"
+
+ITEM_LABELS = {
+    ITEM_PENDING: "等待中",
+    ITEM_RUNNING: "合成中",
+    ITEM_DONE: "已完成",
+    ITEM_FAILED: "失败",
+}
+
+ProgressCb = Callable[[int, str, int, int], None]
 
 
 @dataclass
@@ -116,11 +138,10 @@ def add_history(record: Dict[str, Any]) -> Dict[str, Any]:
         records = [r for r in records if r.get("id") != record.get("id")]
         records.insert(0, record)
         records.sort(key=lambda r: r.get("created_at", 0), reverse=True)
-        # 超出上限时清理最旧记录及其文件
         overflow = records[config.HISTORY_LIMIT:]
         records = records[: config.HISTORY_LIMIT]
         for old in overflow:
-            _delete_audio_file(old.get("audio_filename"))
+            _delete_record_files(old)
         _history_write(records)
     return record
 
@@ -132,15 +153,44 @@ def get_history(record_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _delete_audio_file(filename: Optional[str]) -> None:
-    if not filename:
+def _unlink(path: Optional[Path]) -> None:
+    if path is None:
         return
-    path = config.OUTPUT_DIR / Path(filename).name
     try:
         if path.exists():
             path.unlink()
     except OSError:
         pass
+
+
+def _delete_record_files(record: Dict[str, Any]) -> None:
+    """删除一条历史记录关联的全部产物：音频、字幕、分章音频、压缩包。"""
+    filenames: List[str] = []
+    if record.get("audio_filename"):
+        filenames.append(str(record["audio_filename"]))
+
+    subtitles = record.get("subtitles") or {}
+    if isinstance(subtitles, dict):
+        for name in subtitles.values():
+            if name:
+                _unlink(config.SUBTITLE_DIR / Path(str(name)).name)
+
+    for chapter in record.get("chapters") or []:
+        if not isinstance(chapter, dict):
+            continue
+        if chapter.get("filename"):
+            filenames.append(str(chapter["filename"]))
+        chapter_subs = chapter.get("subtitles") or {}
+        if isinstance(chapter_subs, dict):
+            for name in chapter_subs.values():
+                if name:
+                    _unlink(config.SUBTITLE_DIR / Path(str(name)).name)
+
+    for name in filenames:
+        _unlink(config.OUTPUT_DIR / Path(name).name)
+
+    if record.get("zip_filename"):
+        _unlink(config.ARCHIVE_DIR / Path(str(record["zip_filename"])).name)
 
 
 def delete_history(record_id: str) -> bool:
@@ -149,14 +199,401 @@ def delete_history(record_id: str) -> bool:
         target = next((r for r in records if r.get("id") == record_id), None)
         if target is None:
             return False
-        _delete_audio_file(target.get("audio_filename"))
+        _delete_record_files(target)
         records = [r for r in records if r.get("id") != record_id]
         _history_write(records)
     return True
 
 
 # ---------------------------------------------------------------------------
-# 任务管理
+# 单个文档的完整渲染（单篇任务与批量任务共用）
+# ---------------------------------------------------------------------------
+async def render_document(
+    *,
+    text: str,
+    voice_id: str,
+    work_dir: Path,
+    rate: float = 1.0,
+    auto_pause: bool = True,
+    pause_profile: Optional[Dict[str, int]] = None,
+    filename: str = "",
+    source_name: str = "",
+    blocks: Optional[List[Tuple[str, str]]] = None,
+    generate_subtitles: bool = True,
+    split_by_chapter: bool = False,
+    parse_dialogue_prefix: bool = False,
+    on_progress: Optional[ProgressCb] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    progress_base: int = 0,
+    progress_span: int = 100,
+) -> Tuple[Dict[str, Any], int]:
+    """把一份文档渲染成 MP3（可含字幕、可分章），返回 ``(record, 语音块数)``。
+
+    所有进度按 ``progress_base + span * 内部百分比`` 归一到调用方的时间轴上，
+    单篇任务直接把 ``span`` 设为 100，批量任务按条目份额切分。
+    """
+
+    def report(inner_pct: int, label: str, done: int = 0, total: int = 0) -> None:
+        if on_progress is None:
+            return
+        pct = progress_base + int(progress_span * max(0, min(100, inner_pct)) / 100)
+        on_progress(pct, label, done, total)
+
+    def check_cancel() -> None:
+        if cancel_check and cancel_check():
+            raise SynthesisCancelled()
+
+    report(2, "正在清洗并切分文本…")
+    await asyncio.sleep(0)
+
+    body = (text or "").strip()
+    if not body:
+        raise ValueError("文本内容为空，请先输入或上传文档。")
+
+    chapters = split_chapters(body, blocks=blocks) if split_by_chapter else []
+    loop = asyncio.get_running_loop()
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    total_segments = 0
+
+    if chapters:
+        chapter_results: List[Dict[str, Any]] = []
+        share = 86 / max(1, len(chapters))
+        for ch_index, chapter in enumerate(chapters):
+            check_cancel()
+            base = 4 + int(share * ch_index)
+            chapter_span = share
+            child = await render_single_track(
+                text=chapter.text,
+                voice_id=voice_id,
+                work_dir=work_dir / f"chapter_{chapter.index:02d}",
+                rate=rate,
+                auto_pause=auto_pause,
+                pause_profile=pause_profile,
+                stem=chapter_filename_stem(chapter, total=len(chapters)),
+                generate_subtitles=generate_subtitles,
+                parse_dialogue_prefix=parse_dialogue_prefix,
+                chapter_index=chapter.index,
+                chapter_title=chapter.title,
+                on_progress=on_progress,
+                cancel_check=cancel_check,
+                progress_base=base,
+                progress_span=chapter_span,
+            )
+            total_segments += child["segment_count"]
+            chapter_results.append(
+                {
+                    "index": chapter.index,
+                    "title": chapter.title,
+                    "filename": child["audio_filename"],
+                    "audio_url": child["audio_url"],
+                    "download_url": child["download_url"],
+                    "subtitles": child["subtitles"],
+                    "subtitle_urls": child["subtitle_urls"],
+                    "duration_ms": child["duration_ms"],
+                    "duration_label": child["duration_label"],
+                    "char_count": child["char_count"],
+                }
+            )
+
+        report(92, "正在打包分章音频…")
+        check_cancel()
+        base_stem = sanitize_filename(filename) or sanitize_filename(source_name) or "分章音频"
+        base_stem = Path(base_stem).stem or "分章音频"
+        zip_name = _unique_archive_name(f"{base_stem}_分章音频.zip")
+        files: List[Path] = []
+        for item in chapter_results:
+            files.append(config.OUTPUT_DIR / item["filename"])
+            for name in (item.get("subtitles") or {}).values():
+                files.append(config.SUBTITLE_DIR / name)
+        await loop.run_in_executor(None, _write_zip, files, config.ARCHIVE_DIR / zip_name)
+
+        total_ms = sum(int(item["duration_ms"]) for item in chapter_results)
+        total_chars = sum(int(item["char_count"]) for item in chapter_results)
+        primary = chapter_results[0]
+        record = _build_record(
+            audio_filename=primary["filename"],
+            duration_ms=total_ms,
+            char_count=total_chars,
+            segment_count=total_segments,
+            voice_id=voice_id,
+            rate=rate,
+            source_name=source_name,
+            text=body,
+            auto_pause=auto_pause,
+            pause_profile=pause_profile,
+            subtitles=primary["subtitles"],
+            subtitle_urls=primary["subtitle_urls"],
+            chapters=chapter_results,
+            zip_filename=zip_name,
+            generate_subtitles=generate_subtitles,
+            split_by_chapter=True,
+            parse_dialogue_prefix=parse_dialogue_prefix,
+            title_override=Path(primary["filename"]).stem,
+        )
+        add_history(record)
+        report(100, "合成完成")
+        return record, total_segments
+
+    # 单文件路径
+    stem = sanitize_filename(filename) or sanitize_filename(source_name) or ""
+    stem = Path(stem).stem if stem else default_stem(body)
+    result = await render_single_track(
+        text=body,
+        voice_id=voice_id,
+        work_dir=work_dir,
+        rate=rate,
+        auto_pause=auto_pause,
+        pause_profile=pause_profile,
+        stem=stem,
+        generate_subtitles=generate_subtitles,
+        parse_dialogue_prefix=parse_dialogue_prefix,
+        chapter_index=0,
+        chapter_title="",
+        on_progress=on_progress,
+        cancel_check=cancel_check,
+        progress_base=4,
+        progress_span=92,
+    )
+    total_segments = result["segment_count"]
+    record = _build_record(
+        audio_filename=result["audio_filename"],
+        duration_ms=result["duration_ms"],
+        char_count=result["char_count"],
+        segment_count=total_segments,
+        voice_id=voice_id,
+        rate=rate,
+        source_name=source_name,
+        text=body,
+        auto_pause=auto_pause,
+        pause_profile=pause_profile,
+        subtitles=result["subtitles"],
+        subtitle_urls=result["subtitle_urls"],
+        chapters=[],
+        zip_filename="",
+        generate_subtitles=generate_subtitles,
+        split_by_chapter=False,
+        parse_dialogue_prefix=parse_dialogue_prefix,
+        title_override=Path(result["audio_filename"]).stem,
+    )
+    add_history(record)
+    report(100, "合成完成")
+    return record, total_segments
+
+
+async def render_single_track(
+    *,
+    text: str,
+    voice_id: str,
+    work_dir: Path,
+    rate: float,
+    auto_pause: bool,
+    pause_profile: Optional[Dict[str, int]],
+    stem: str,
+    generate_subtitles: bool,
+    parse_dialogue_prefix: bool,
+    chapter_index: int,
+    chapter_title: str,
+    on_progress: Optional[ProgressCb],
+    cancel_check: Optional[Callable[[], bool]],
+    progress_base: int,
+    progress_span: int,
+) -> Dict[str, Any]:
+    """渲染一条音轨（单章或单文件）：合成 → 拼接 → 导出 → 字幕。"""
+
+    def report(inner_pct: int, label: str, done: int = 0, total: int = 0) -> None:
+        if on_progress is None:
+            return
+        pct = progress_base + int(progress_span * max(0, min(100, inner_pct)) / 100)
+        on_progress(pct, label, done, total)
+
+    def check_cancel() -> None:
+        if cancel_check and cancel_check():
+            raise SynthesisCancelled()
+
+    segments = build_segments(
+        text,
+        auto_pause=auto_pause,
+        pause_profile=pause_profile,
+        parse_dialogue_prefix=parse_dialogue_prefix,
+        chapter_index=chapter_index,
+        chapter_title=chapter_title,
+    )
+    merged = merge_segments_for_synthesis(segments)
+    speech_segments = [(i, s) for i, s in enumerate(merged) if s.type == "speech"]
+    if not speech_segments:
+        raise ValueError("没有可合成的有效文字内容。")
+
+    jobs: List[SegmentJob] = []
+    for job_index, (_, seg) in enumerate(speech_segments):
+        jobs.append(
+            SegmentJob(
+                idx=job_index,
+                text=seg.text,
+                voice_id=seg.voice_id or voice_id,
+                rate=seg.rate or rate,
+                volume=seg.volume,
+                pitch=seg.pitch,
+            )
+        )
+
+    # 把全局（merged）索引映射到紧凑的语音块索引，供 build_track 取文件
+    path_key_by_global_index: Dict[int, int] = {}
+    for compact_index, (global_index, _seg) in enumerate(speech_segments):
+        path_key_by_global_index[global_index] = compact_index
+
+    report(8, f"共 {len(jobs)} 个语音块，开始并发合成…", 0, len(jobs))
+    check_cancel()
+
+    async def on_synth(done: int, total: int) -> None:
+        inner = 10 + int(74 * done / max(1, total))
+        report(inner, f"正在合成第 {done}/{total} 段", done, total)
+
+    synth_results = await synthesize_segments(
+        jobs,
+        voice_id,
+        work_dir,
+        rate=rate,
+        concurrency=config.CONCURRENCY,
+        on_progress=on_synth,
+        cancel_check=cancel_check,
+        collect_timing=generate_subtitles,
+    )
+    check_cancel()
+
+    audio_paths: Dict[int, Any] = {}
+    for global_index, compact_index in path_key_by_global_index.items():
+        if compact_index in synth_results:
+            audio_paths[global_index] = synth_results[compact_index]
+
+    report(86, "正在修剪静音并拼接…")
+    loop = asyncio.get_running_loop()
+    audio, stats = await loop.run_in_executor(
+        None,
+        lambda: build_track(merged, audio_paths, collect_timing=generate_subtitles),
+    )
+
+    total_ms = duration_ms(audio)
+    if total_ms <= 0:
+        raise ValueError("合成结果为空音频，请缩短文本或更换播音员后重试。")
+
+    audio_filename = _unique_output_name(f"{stem}.mp3")
+    dest = config.OUTPUT_DIR / audio_filename
+    await loop.run_in_executor(None, export_mp3, audio, dest)
+
+    subtitles: Dict[str, str] = {}
+    subtitle_urls: Dict[str, str] = {}
+    if generate_subtitles:
+        report(94, "正在生成字幕…")
+        check_cancel()
+        subtitle_stem = Path(audio_filename).stem
+        events = stats.get("events") or []
+        lines: List[subtitle_generator.SubtitleLine] = []
+        if events:
+            lines = subtitle_generator.build_lines(events)
+        if not lines:
+            speech_text = "".join(s.text for s in merged if s.type == "speech")
+            lines = subtitle_generator.build_lines(
+                subtitle_generator.fallback_events(speech_text, 0, total_ms)
+            )
+        lines = subtitle_generator.spread_lines(lines, total_ms)
+        if lines:
+            subtitles = subtitle_generator.write_subtitles(
+                lines, stem=subtitle_stem, title=subtitle_stem
+            )
+            subtitle_urls = {
+                fmt: f"/api/subtitles/{name}" for fmt, name in subtitles.items()
+            }
+
+    return {
+        "audio_filename": audio_filename,
+        "audio_url": f"/api/audio/{audio_filename}",
+        "download_url": f"/api/audio/{audio_filename}?download=1",
+        "duration_ms": total_ms,
+        "duration_label": _format_ms(total_ms),
+        "char_count": sum(effective_char_count(s.text) for s in merged if s.type == "speech"),
+        "segment_count": len(jobs),
+        "subtitles": subtitles,
+        "subtitle_urls": subtitle_urls,
+    }
+
+
+def _write_zip(files: List[Path], dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in files:
+            path = Path(path)
+            if path.exists():
+                zf.write(path, arcname=path.name)
+    return dest
+
+
+def _build_record(
+    *,
+    audio_filename: str,
+    duration_ms: int,
+    char_count: int,
+    segment_count: int,
+    voice_id: str,
+    rate: float,
+    source_name: str,
+    text: str,
+    auto_pause: bool,
+    pause_profile: Optional[Dict[str, int]],
+    subtitles: Dict[str, str],
+    subtitle_urls: Dict[str, str],
+    chapters: List[Dict[str, Any]],
+    zip_filename: str,
+    generate_subtitles: bool,
+    split_by_chapter: bool,
+    parse_dialogue_prefix: bool,
+    title_override: str = "",
+) -> Dict[str, Any]:
+    voice_meta = config.VOICE_MAP.get(voice_id, {})
+    stats = text_stats(
+        text,
+        rate=rate,
+        auto_pause=auto_pause,
+        pause_profile=pause_profile,
+        parse_dialogue_prefix=parse_dialogue_prefix,
+    )
+    created = datetime.now()
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "filename": audio_filename,
+        "audio_filename": audio_filename,
+        "audio_url": f"/api/audio/{audio_filename}",
+        "download_url": f"/api/audio/{audio_filename}?download=1",
+        "title": title_override or Path(audio_filename).stem,
+        "voice_id": voice_id,
+        "voice_name": voice_meta.get("name", voice_id),
+        "gender_label": voice_meta.get("gender_label", ""),
+        "rate": rate,
+        "char_count": char_count,
+        "duration_ms": duration_ms,
+        "duration_label": _format_ms(duration_ms),
+        "source_name": source_name,
+        "text": text,
+        "auto_pause": auto_pause,
+        "pause_profile": pause_profile or {},
+        "segment_count": segment_count,
+        "subtitles": subtitles,
+        "subtitle_urls": subtitle_urls,
+        "chapters": chapters,
+        "zip_filename": zip_filename,
+        "zip_url": f"/api/archives/{zip_filename}" if zip_filename else "",
+        "generate_subtitles": generate_subtitles,
+        "split_by_chapter": split_by_chapter,
+        "parse_dialogue_prefix": parse_dialogue_prefix,
+        "voice_count": stats.get("voice_count", 1),
+        "voice_names": stats.get("voice_names", []),
+        "created_at": created.timestamp(),
+        "created_at_label": created.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 任务管理（单篇）
 # ---------------------------------------------------------------------------
 class TaskManager:
     def __init__(self) -> None:
@@ -195,7 +632,6 @@ class TaskManager:
             if state.status in (STAGE_DONE, STAGE_FAILED, STAGE_CANCELLED):
                 self._tasks.pop(task_id, None)
 
-    # -- 状态推进 ---------------------------------------------------------
     def _update(
         self,
         state: TaskState,
@@ -216,7 +652,6 @@ class TaskManager:
             state.message = message
         state.updated_at = time.time()
 
-    # -- 主流程 -----------------------------------------------------------
     async def run(
         self,
         state: TaskState,
@@ -228,122 +663,57 @@ class TaskManager:
         pause_profile: Optional[Dict[str, int]] = None,
         filename: str = "",
         source_name: str = "",
+        blocks: Optional[List[Tuple[str, str]]] = None,
+        generate_subtitles: bool = True,
+        split_by_chapter: bool = False,
+        parse_dialogue_prefix: bool = False,
     ) -> None:
         work_dir = config.TMP_DIR / f"task_{state.task_id}"
         try:
-            self._update(state, status=STAGE_PREPARING, progress=3, message="正在清洗并切分文本…")
+            self._update(state, status=STAGE_PREPARING, progress=2, message="正在清洗并切分文本…")
             await asyncio.sleep(0)
 
-            if not (text or "").strip():
-                raise ValueError("文本内容为空，请先输入或上传文档。")
+            stage_by_pct = [
+                (86, STAGE_SYNTHESIZING),
+                (92, STAGE_MERGING),
+                (96, STAGE_SUBTITLING),
+            ]
 
-            blocks = None
-            segments = build_segments(
-                text,
+            def on_progress(pct: int, label: str, done: int, total: int) -> None:
+                status = STAGE_SYNTHESIZING
+                for threshold, stage in stage_by_pct:
+                    if pct >= threshold:
+                        status = stage
+                if total and done:
+                    state.done_segments = done
+                    state.total_segments = total
+                self._update(state, status=status, progress=pct, label=label)
+
+            record, seg_count = await render_document(
+                text=text,
+                voice_id=voice_id,
+                work_dir=work_dir,
+                rate=rate,
                 auto_pause=auto_pause,
                 pause_profile=pause_profile,
+                filename=filename,
+                source_name=source_name,
                 blocks=blocks,
-            )
-            merged = merge_segments_for_synthesis(segments)
-            speech_items = [(i, s.text) for i, s in enumerate(merged) if s.type == "speech"]
-
-            if not speech_items:
-                raise ValueError("没有可合成的有效文字内容。")
-
-            state.total_segments = len(speech_items)
-            self._update(
-                state,
-                status=STAGE_SYNTHESIZING,
-                progress=6,
-                message=f"共 {len(speech_items)} 个语音块，开始并发合成…",
-            )
-
-            if state.cancel_requested:
-                raise SynthesisCancelled()
-
-            work_dir.mkdir(parents=True, exist_ok=True)
-
-            progress_base = 6
-            progress_span = 84
-
-            async def on_progress(done: int, total: int) -> None:
-                pct = progress_base + int(progress_span * done / max(1, total))
-                self._update(
-                    state,
-                    progress=pct,
-                    label=f"正在合成第 {done}/{total} 段",
-                )
-                state.done_segments = done
-
-            audio_paths = await synthesize_segments(
-                speech_items,
-                voice_id,
-                work_dir,
-                rate=rate,
-                concurrency=config.CONCURRENCY,
+                generate_subtitles=generate_subtitles,
+                split_by_chapter=split_by_chapter,
+                parse_dialogue_prefix=parse_dialogue_prefix,
                 on_progress=on_progress,
                 cancel_check=lambda: state.cancel_requested,
             )
-
-            if state.cancel_requested:
-                raise SynthesisCancelled()
-
-            self._update(state, status=STAGE_MERGING, progress=92, message="正在修剪静音并拼接…")
-            loop = asyncio.get_running_loop()
-            audio, stats = await loop.run_in_executor(
-                None, build_track, merged, audio_paths
-            )
-
-            total_ms = duration_ms(audio)
-            if total_ms <= 0:
-                raise ValueError("合成结果为空音频，请缩短文本或更换播音员后重试。")
-
-            final_name = self._unique_filename(filename)
-            dest = config.OUTPUT_DIR / final_name
-            await loop.run_in_executor(None, export_mp3, audio, dest)
-
-            voice_meta = config.VOICE_MAP.get(voice_id, {})
-            record_id = uuid.uuid4().hex[:12]
-            created = datetime.now()
-            record = {
-                "id": record_id,
-                "filename": final_name,
-                "audio_filename": final_name,
-                "audio_url": f"/api/audio/{final_name}",
-                "download_url": f"/api/audio/{final_name}?download=1",
-                "title": Path(final_name).stem,
-                "voice_id": voice_id,
-                "voice_name": voice_meta.get("name", voice_id),
-                "gender_label": voice_meta.get("gender_label", ""),
-                "rate": rate,
-                "char_count": sum(len(s.text) for s in merged if s.type == "speech"),
-                "duration_ms": total_ms,
-                "duration_label": _format_ms(total_ms),
-                "source_name": source_name,
-                "text": text,
-                "auto_pause": auto_pause,
-                "pause_profile": pause_profile or {},
-                "segment_count": len(speech_items),
-                "created_at": created.timestamp(),
-                "created_at_label": created.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            add_history(record)
-
+            state.total_segments = state.total_segments or seg_count
             self._update(state, status=STAGE_DONE, progress=100, message="合成完成")
             state.result = record
         except SynthesisCancelled:
-            self._update(
-                state,
-                status=STAGE_CANCELLED,
-                progress=0,
-                message="任务已取消",
-            )
+            self._update(state, status=STAGE_CANCELLED, progress=0, message="任务已取消")
         except asyncio.CancelledError:
             self._update(state, status=STAGE_CANCELLED, progress=0, message="任务已取消")
             raise
         except Exception as exc:  # noqa: BLE001
-            from .tts_engine import TTSError
-
             if isinstance(exc, TTSError):
                 msg = exc.message
             elif isinstance(exc, ValueError):
@@ -358,13 +728,275 @@ class TaskManager:
     @staticmethod
     def _unique_filename(requested: str) -> str:
         base = sanitize_filename(requested) or default_filename("")
-        stem = Path(base).stem or "audio"
-        candidate = f"{stem}.mp3"
-        counter = 1
-        while (config.OUTPUT_DIR / candidate).exists():
-            candidate = f"{stem}_{counter}.mp3"
-            counter += 1
-        return candidate
+        return _unique_output_name(f"{Path(base).stem or 'audio'}.mp3")
+
+
+# ---------------------------------------------------------------------------
+# 批量任务
+# ---------------------------------------------------------------------------
+@dataclass
+class BatchItem:
+    item_id: str
+    filename: str
+    source_name: str
+    file_type: str
+    text: str
+    blocks: List[Tuple[str, str]] = field(default_factory=list)
+    char_count: int = 0
+    status: str = ITEM_PENDING
+    progress: int = 0
+    error: str = ""
+    result: Optional[Dict[str, Any]] = None
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "item_id": self.item_id,
+            "filename": self.filename,
+            "source_name": self.source_name,
+            "file_type": self.file_type,
+            "file_type_label": config.FILE_TYPE_LABELS.get(self.file_type, self.file_type.upper()),
+            "char_count": self.char_count,
+            "status": self.status,
+            "status_label": ITEM_LABELS.get(self.status, self.status),
+            "progress": self.progress,
+            "error": self.error,
+            "text_preview": _preview_text(self.text),
+        }
+        if self.result:
+            payload.update(
+                {
+                    "audio_filename": self.result.get("audio_filename", ""),
+                    "audio_url": self.result.get("audio_url", ""),
+                    "download_url": self.result.get("download_url", ""),
+                    "subtitles": self.result.get("subtitles", {}),
+                    "subtitle_urls": self.result.get("subtitle_urls", {}),
+                    "duration_ms": self.result.get("duration_ms", 0),
+                    "duration_label": self.result.get("duration_label", ""),
+                }
+            )
+        return payload
+
+
+@dataclass
+class BatchTask:
+    batch_id: str
+    items: List[BatchItem] = field(default_factory=list)
+    status: str = "pending"
+    progress: int = 0
+    message: str = ""
+    cancel_requested: bool = False
+    zip_filename: str = ""
+    params: Dict[str, Any] = field(default_factory=dict)
+    created_at: float = field(default_factory=time.time)
+    updated_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "batch_id": self.batch_id,
+            "status": self.status,
+            "progress": self.progress,
+            "message": self.message,
+            "cancel_requested": self.cancel_requested,
+            "count": len(self.items),
+            "done_count": sum(1 for i in self.items if i.status == ITEM_DONE),
+            "failed_count": sum(1 for i in self.items if i.status == ITEM_FAILED),
+            "items": [i.to_dict() for i in self.items],
+            "zip_filename": self.zip_filename,
+            "zip_url": f"/api/archives/{self.zip_filename}" if self.zip_filename else "",
+            "created_at": self.created_at,
+            "params": self.params,
+        }
+
+
+class BatchManager:
+    """批量转换队列：单文件失败不中断整批，全部完成后自动打包 .zip。"""
+
+    def __init__(self) -> None:
+        self._batches: Dict[str, BatchTask] = {}
+        self._lock = threading.RLock()
+
+    # -- 生命周期 ---------------------------------------------------------
+    def create(self, items: List[BatchItem], params: Dict[str, Any]) -> BatchTask:
+        batch_id = uuid.uuid4().hex[:16]
+        batch = BatchTask(batch_id=batch_id, items=items, params=params)
+        with self._lock:
+            self._batches[batch_id] = batch
+            self._prune()
+        return batch
+
+    def get(self, batch_id: str) -> Optional[BatchTask]:
+        with self._lock:
+            return self._batches.get(batch_id)
+
+    def cancel(self, batch_id: str) -> bool:
+        batch = self.get(batch_id)
+        if batch is None:
+            return False
+        if batch.status in ("done", "failed", "cancelled"):
+            return False
+        batch.cancel_requested = True
+        batch.message = "正在取消…"
+        batch.updated_at = time.time()
+        return True
+
+    def retry(self, batch_id: str, item_id: str) -> Optional[BatchItem]:
+        batch = self.get(batch_id)
+        if batch is None:
+            return None
+        target = next((i for i in batch.items if i.item_id == item_id), None)
+        if target is None:
+            return None
+        with target._lock:
+            target.status = ITEM_PENDING
+            target.progress = 0
+            target.error = ""
+            target.result = None
+        batch.cancel_requested = False
+        batch.message = "已重新排队"
+        batch.updated_at = time.time()
+        return target
+
+    def _prune(self) -> None:
+        if len(self._batches) <= 60:
+            return
+        ordered = sorted(self._batches.items(), key=lambda kv: kv[1].created_at)
+        for batch_id, batch in ordered[: len(self._batches) - 60]:
+            if batch.status in ("done", "failed", "cancelled"):
+                self._batches.pop(batch_id, None)
+
+    # -- 执行 -------------------------------------------------------------
+    async def run(self, batch: BatchTask) -> None:
+        batch.status = "running"
+        batch.message = "正在处理批量队列…"
+        batch.updated_at = time.time()
+
+        pending = [i for i in batch.items if i.status in (ITEM_PENDING, ITEM_FAILED)]
+        if not pending:
+            batch.status = "done"
+            batch.progress = 100
+            batch.updated_at = time.time()
+            return
+
+        semaphore = asyncio.Semaphore(max(1, config.BATCH_CONCURRENCY))
+        share = 96 / max(1, len(batch.items))
+        index_of = {item.item_id: idx for idx, item in enumerate(batch.items)}
+
+        def refresh_progress() -> None:
+            with self._lock:
+                total = len(batch.items)
+                if total == 0:
+                    batch.progress = 0
+                else:
+                    acc = sum(min(100, i.progress) for i in batch.items)
+                    batch.progress = max(0, min(99, int(acc / total)))
+                batch.updated_at = time.time()
+
+        async def work(item: BatchItem) -> None:
+            if batch.cancel_requested:
+                return
+            async with semaphore:
+                if batch.cancel_requested:
+                    return
+                idx = index_of[item.item_id]
+                base = int(share * idx) + 2
+                span = share
+                with item._lock:
+                    item.status = ITEM_RUNNING
+                    item.progress = 1
+                    item.error = ""
+                refresh_progress()
+
+                def on_progress(pct: int, label: str, done: int, total: int) -> None:
+                    with item._lock:
+                        item.progress = max(0, min(100, pct))
+                    refresh_progress()
+
+                work_dir = config.TMP_DIR / f"batch_{batch.batch_id}_{item.item_id}"
+                try:
+                    record, _ = await render_document(
+                        text=item.text,
+                        voice_id=batch.params["voice_id"],
+                        work_dir=work_dir,
+                        rate=batch.params["rate"],
+                        auto_pause=batch.params["auto_pause"],
+                        pause_profile=batch.params.get("pause_profile"),
+                        filename=Path(item.filename).stem,
+                        source_name=item.source_name,
+                        blocks=item.blocks,
+                        generate_subtitles=batch.params["generate_subtitles"],
+                        parse_dialogue_prefix=batch.params["parse_dialogue_prefix"],
+                        on_progress=on_progress,
+                        cancel_check=lambda: batch.cancel_requested,
+                        progress_base=base,
+                        progress_span=span,
+                    )
+                    with item._lock:
+                        item.status = ITEM_DONE
+                        item.progress = 100
+                        item.result = record
+                except SynthesisCancelled:
+                    with item._lock:
+                        item.status = ITEM_FAILED
+                        item.error = "已取消"
+                except Exception as exc:  # noqa: BLE001
+                    if isinstance(exc, TTSError):
+                        msg = exc.message
+                    elif isinstance(exc, ValueError):
+                        msg = str(exc)
+                    else:
+                        msg = f"生成失败：{exc}"
+                    with item._lock:
+                        item.status = ITEM_FAILED
+                        item.progress = 100
+                        item.error = msg
+                finally:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                    refresh_progress()
+
+        await asyncio.gather(*(work(i) for i in batch.items if i.status in (ITEM_PENDING, ITEM_FAILED, ITEM_RUNNING)))
+
+        if batch.cancel_requested:
+            batch.status = "cancelled"
+            batch.message = "批量任务已取消"
+            for item in batch.items:
+                if item.status in (ITEM_PENDING, ITEM_RUNNING):
+                    with item._lock:
+                        item.status = ITEM_FAILED
+                        item.error = "已取消"
+            batch.updated_at = time.time()
+            return
+
+        done_items = [i for i in batch.items if i.status == ITEM_DONE]
+        failed = [i for i in batch.items if i.status == ITEM_FAILED]
+
+        if done_items:
+            zip_name = _unique_archive_name(f"批量音频_{datetime.now().strftime('%m%d_%H%M')}.zip")
+            files: List[Path] = []
+            for item in done_items:
+                if not item.result:
+                    continue
+                files.append(config.OUTPUT_DIR / item.result["audio_filename"])
+                for name in (item.result.get("subtitles") or {}).values():
+                    files.append(config.SUBTITLE_DIR / name)
+            if files:
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(
+                    None, _write_zip, files, config.ARCHIVE_DIR / zip_name
+                )
+                batch.zip_filename = zip_name
+
+        batch.progress = 100
+        if failed and not done_items:
+            batch.status = "failed"
+            batch.message = f"全部 {len(failed)} 个文件处理失败"
+        elif failed:
+            batch.status = "done"
+            batch.message = f"完成 {len(done_items)} 个，失败 {len(failed)} 个"
+        else:
+            batch.status = "done"
+            batch.message = f"全部 {len(done_items)} 个文件已完成"
+        batch.updated_at = time.time()
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +1008,7 @@ _ILLEGAL_FILENAME_RE = re.compile(r'[\\/:*?"<>|\r\n\t\x00-\x1f]')
 def sanitize_filename(name: str, max_len: int = 80) -> str:
     if not name:
         return ""
-    name = _ILLEGAL_FILENAME_RE.sub("", name).strip().strip(".")
+    name = _ILLEGAL_FILENAME_RE.sub("", str(name)).strip().strip(".")
     name = name.replace("..", ".")
     if name.lower().endswith(".mp3"):
         name = name[:-4]
@@ -386,13 +1018,43 @@ def sanitize_filename(name: str, max_len: int = 80) -> str:
     return name
 
 
-def default_filename(text: str) -> str:
-    plain = re.sub(r"\[停顿\s*\d+(?:\.\d+)?\s*(?:秒钟|秒|s|S)?\]", "", text or "")
+def default_stem(text: str) -> str:
+    plain = strip_control_tags(text or "")
     first_line = next((l.strip() for l in plain.split("\n") if l.strip()), "")
     chars = re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", first_line)
     stem = "".join(chars[:15]) or "语音合成"
     stamp = datetime.now().strftime("%m%d_%H%M")
-    return sanitize_filename(f"{stem}_{stamp}") + ".mp3"
+    return sanitize_filename(f"{stem}_{stamp}") or "语音合成"
+
+
+def default_filename(text: str) -> str:
+    return default_stem(text) + ".mp3"
+
+
+def _unique_output_name(name: str) -> str:
+    base = sanitize_filename(name) or "语音合成"
+    stem = Path(base).stem or "语音合成"
+    candidate = f"{stem}.mp3"
+    counter = 1
+    while (config.OUTPUT_DIR / candidate).exists():
+        candidate = f"{stem}_{counter}.mp3"
+        counter += 1
+    return candidate
+
+
+def _unique_archive_name(name: str) -> str:
+    safe = sanitize_filename(Path(name).stem) or "archives"
+    candidate = f"{safe}.zip"
+    counter = 1
+    while (config.ARCHIVE_DIR / candidate).exists():
+        candidate = f"{safe}_{counter}.zip"
+        counter += 1
+    return candidate
+
+
+def _preview_text(text: str, limit: int = 60) -> str:
+    plain = re.sub(r"\s+", " ", strip_control_tags(text or "")).strip()
+    return plain[:limit] + ("…" if len(plain) > limit else "")
 
 
 def _format_ms(ms: int) -> str:
@@ -405,3 +1067,4 @@ def _format_ms(ms: int) -> str:
 
 
 task_manager = TaskManager()
+batch_manager = BatchManager()

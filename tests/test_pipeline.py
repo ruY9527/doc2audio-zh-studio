@@ -55,6 +55,16 @@ from backend.tts_engine import (  # noqa: E402
 
 
 def _has_network() -> bool:
+    """探测微软语音服务是否可达。
+
+    环境变量 DOC2AUDIO_LIVE 可强制覆盖探测结果，便于 CI 无网环境秒级跳过：
+    ``0``/``off``/``false`` 强制跳过真实合成用例，``1``/``on``/``true`` 强制运行。
+    """
+    flag = os.environ.get("DOC2AUDIO_LIVE", "").strip().lower()
+    if flag in ("0", "off", "false", "no", "skip"):
+        return False
+    if flag in ("1", "on", "true", "yes", "run"):
+        return True
     try:
         result = asyncio.run(check_service(timeout=10.0))
         return bool(result.get("ok"))

@@ -1,5 +1,5 @@
 /* ============================================================
-   中文语音工坊 · Doc2Audio — 交互逻辑
+   中文语音工坊 · Doc2Audio — 交互逻辑 (V2.0)
    ============================================================ */
 (function () {
   'use strict';
@@ -7,11 +7,7 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
-  /* 停顿标签：与后端 MANUAL_PAUSE_RE 完全一致的语法与默认时长
-     - 括号型：[停顿 1秒] / 【停顿：2s】 / （停顿 0.5 秒） / [pause] / [break 2s]
-               / [pause=500ms] / [short pause] / [long pause] / [silence] / [短停顿]
-     - SSML 型：<break/> / <break time="1s"/> / <pause time="2s"/>
-     防误伤：括号内必须完全由停顿关键词 + 可选时长构成。 */
+  /* ---------------- 停顿标签（与后端 MANUAL_PAUSE_RE 同语法） ---------------- */
   const PAUSE_UNIT = '毫秒|ms|秒钟|seconds|second|secs|sec|s|秒';
   const PAUSE_TOKEN_RE = new RegExp(
     '[' + '\\[［【（(' + ']\\s*' +
@@ -73,6 +69,76 @@
     return out;
   }
 
+  /* ---------------- 指令标签（角色 / 语速 / 音量 / 音高 / 语气） ----------------
+     只认 [ ［ 【 三种左括号，刻意排除圆括号，避免误伤「（强调）」这类正文注释。 */
+  const VOICE_ALIASES = {
+    '晓晓': 'zh-CN-XiaoxiaoNeural', 'xiaoxiao': 'zh-CN-XiaoxiaoNeural',
+    '晓伊': 'zh-CN-XiaoyiNeural', 'xiaoyi': 'zh-CN-XiaoyiNeural',
+    '晓北': 'zh-CN-XiaobeiNeural', 'xiaobei': 'zh-CN-XiaobeiNeural',
+    '晓妮': 'zh-CN-XiaoniNeural', 'xiaoni': 'zh-CN-XiaoniNeural',
+    '云健': 'zh-CN-YunjianNeural', 'yunjian': 'zh-CN-YunjianNeural',
+    '云希': 'zh-CN-YunxiNeural', 'yunxi': 'zh-CN-YunxiNeural',
+    '云扬': 'zh-CN-YunyangNeural', 'yunyang': 'zh-CN-YunyangNeural',
+    '云夏': 'zh-CN-YunxiaNeural', 'yunxia': 'zh-CN-YunxiaNeural',
+  };
+  Object.keys(VOICE_ALIASES).forEach((k) => {
+    VOICE_ALIASES['zh-cn-' + k + 'neural'] = VOICE_ALIASES[k];
+  });
+  ['zh-cn-xiaoxiaoneural', 'zh-cn-xiaoyineural', 'zh-cn-xiaobeineural', 'zh-cn-xiaonineural',
+   'zh-cn-yunjianneural', 'zh-cn-yunxineural', 'zh-cn-yunyangneural', 'zh-cn-yunxianeural'
+  ].forEach((id) => { VOICE_ALIASES[id] = id.replace('zh-cn-', 'zh-CN-').replace(/^\w/, (c) => c.toUpperCase()); });
+
+  const DIRECTIVE_RE = new RegExp(
+    '[\\[［【]\\s*(?:' +
+      '(?<reset>恢复默认|重置默认|reset)' + '|' +
+      '(?<resetone>恢复声音|恢复音色|恢复语速|恢复音量|恢复音高|恢复语气|默认声音|默认音色)' + '|' +
+      '(?<voicekw>声音|音色|角色|voice)\\s*[:：=]\\s*(?<voiceval>[^\\]］】]+)' + '|' +
+      '(?<tonekw>语气|语调|tone)\\s*[:：=]\\s*(?<toneval>[^\\]］】]+)' + '|' +
+      '(?<ratekw>语速|rate|speed)\\s*[:：=]?\\s*(?<rateval>[^\\]］】]+)' + '|' +
+      '(?<volkw>音量|volume|vol)\\s*[:：=]?\\s*(?<volval>[^\\]］】]+)' + '|' +
+      '(?<pitchkw>音高|pitch)\\s*[:：=]?\\s*(?<pitchval>[^\\]］】]+)' + '|' +
+      '(?<gender>女声|男声|female|male)' + '|' +
+      '(?<alias>慢速|中速|快速|很慢|很快|响亮|大声|轻声|小声)' + '|' +
+      '(?<wrapopen>强调|重点强调|重读|emphasis|strong)' + '|' +
+      '(?<soft>轻声补充|柔声|soft|whisper)' +
+    ')\\s*[\\]］】]' +
+    '|[\\[［【]\\s*\\/\\s*(?:强调|重点强调|重读|emphasis|strong|轻声补充|柔声|soft|whisper)\\s*[\\]］】]',
+    'gi'
+  );
+
+  const COMBINED_TAG_RE = new RegExp(
+    '(?:' + PAUSE_TOKEN_RE.source + ')|(?:' + DIRECTIVE_RE.source + ')',
+    'gi'
+  );
+
+  function stripControlTags(text) {
+    return String(text || '').replace(COMBINED_TAG_RE, '');
+  }
+
+  function findDirectives(text) {
+    const out = [];
+    const re = new RegExp(DIRECTIVE_RE.source, 'gi');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const g = m.groups || {};
+      let kind = 'unknown';
+      let label = m[0];
+      if (g.reset) kind = 'reset';
+      else if (g.resetone) kind = 'resetone';
+      else if (g.voicekw) { kind = 'voice'; label = g.voiceval.trim(); }
+      else if (g.tonekw) { kind = 'tone'; label = g.toneval.trim(); }
+      else if (g.ratekw) { kind = 'rate'; label = g.rateval.trim(); }
+      else if (g.volkw) { kind = 'volume'; label = g.volval.trim(); }
+      else if (g.pitchkw) { kind = 'pitch'; label = g.pitchval.trim(); }
+      else if (g.gender) { kind = 'voice'; label = g.gender.trim(); }
+      else if (g.alias) { kind = 'alias'; label = g.alias.trim(); }
+      else if (g.wrapopen) kind = 'emphasis';
+      else if (g.soft) kind = 'soft';
+      if (!/^\s*\/\s*/.test(m[0])) out.push({ kind, label, token: m[0] });
+    }
+    return out;
+  }
+
   const PRESET_PAUSE = {
     compact: { heading: 0.7, paragraph: 0.35, list: 0.25 },
     standard: { heading: 1.0, paragraph: 0.5, list: 0.35 },
@@ -80,6 +146,7 @@
   };
 
   const state = {
+    mode: 'single',
     voices: [],
     gender: 'female',
     selectedVoice: 'zh-CN-XiaoxiaoNeural',
@@ -90,12 +157,30 @@
     pollTimer: null,
     currentAudio: null,
     currentFilename: '',
+    currentResult: null,
     history: [],
     previewAudio: null,
     previewVoiceId: null,
     lastFileBase: '',
+    pptxMode: 'smart',
     finePause: { heading: 1.0, paragraph: 0.5, list: 0.35 },
     fineDirty: false,
+    subtitleLines: [],
+    subtitleTimer: null,
+    // 批量
+    batch: {
+      items: [],
+      batchId: null,
+      pollTimer: null,
+      genders: { female: 'female' },
+      gender: 'female',
+      voice: 'zh-CN-XiaoxiaoNeural',
+      rate: 1.0,
+      preset: 'standard',
+      zipUrl: '',
+      running: false,
+    },
+    lastInsertPos: 0,
   };
 
   /* ---------------- 通用 ---------------- */
@@ -174,32 +259,36 @@
       const female = state.voices.find((v) => v.gender === 'female' && v.recommended) || state.voices[0];
       if (female) state.selectedVoice = female.id;
       renderVoices();
+      renderBatchVoices();
+      buildRoleMenu();
     } catch (err) {
       toast('播音员列表加载失败：' + err.message, true);
     }
   }
 
-  function renderVoices() {
-    const grid = $('#voiceGrid');
-    const list = state.voices.filter((v) => v.gender === state.gender);
+  function voiceCardHtml(voice, selectedId) {
+    return `
+      <span class="check-mark">✓</span>
+      <div class="voice-top">
+        <span class="voice-name">${escapeHtml(voice.name)}</span>
+        ${voice.badge ? `<span class="badge">${escapeHtml(voice.badge)}</span>` : ''}
+      </div>
+      <div class="voice-style">${escapeHtml(voice.style || '')}</div>
+      <div class="voice-actions">
+        <button class="play-btn" type="button" data-preview="${voice.id}">▶ 试听</button>
+      </div>`;
+  }
+
+  function bindVoiceGrid(grid, list, selectedId, onSelect) {
     grid.innerHTML = '';
     list.forEach((voice) => {
       const card = document.createElement('div');
-      card.className = 'voice-card-item' + (voice.id === state.selectedVoice ? ' selected' : '');
+      card.className = 'voice-card-item' + (voice.id === selectedId ? ' selected' : '');
       card.dataset.voiceId = voice.id;
-      card.innerHTML = `
-        <span class="check-mark">✓</span>
-        <div class="voice-top">
-          <span class="voice-name">${voice.name}</span>
-          ${voice.badge ? `<span class="badge">${voice.badge}</span>` : ''}
-        </div>
-        <div class="voice-style">${voice.style}</div>
-        <div class="voice-actions">
-          <button class="play-btn" type="button" data-preview="${voice.id}">▶ 试听</button>
-        </div>`;
+      card.innerHTML = voiceCardHtml(voice, selectedId);
       card.addEventListener('click', (ev) => {
         if (ev.target.closest('.play-btn')) return;
-        selectVoice(voice.id);
+        onSelect(voice.id);
       });
       const playBtn = card.querySelector('.play-btn');
       playBtn.addEventListener('click', (ev) => {
@@ -210,9 +299,18 @@
     });
   }
 
+  function renderVoices() {
+    bindVoiceGrid(
+      $('#voiceGrid'),
+      state.voices.filter((v) => v.gender === state.gender),
+      state.selectedVoice,
+      selectVoice
+    );
+  }
+
   function selectVoice(voiceId) {
     state.selectedVoice = voiceId;
-    $$('.voice-card-item').forEach((el) => {
+    $$('#voiceGrid .voice-card-item').forEach((el) => {
       el.classList.toggle('selected', el.dataset.voiceId === voiceId);
     });
   }
@@ -223,11 +321,10 @@
       state.previewAudio = null;
     }
     if (state.previewVoiceId) {
-      const btn = $(`.play-btn[data-preview="${state.previewVoiceId}"]`);
-      if (btn) {
+      $$(`.play-btn[data-preview="${state.previewVoiceId}"]`).forEach((btn) => {
         btn.classList.remove('playing');
         btn.textContent = '▶ 试听';
-      }
+      });
       state.previewVoiceId = null;
     }
   }
@@ -255,13 +352,21 @@
     });
   }
 
-  /* ---------------- Tab ---------------- */
-  $$('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      $$('.tab').forEach((t) => t.classList.remove('active'));
-      tab.classList.add('active');
-      state.gender = tab.dataset.gender;
-      renderVoices();
+  /* ---------------- Tab（单篇 + 批量各自独立） ---------------- */
+  $$('.card.voice-card').forEach((card) => {
+    const isBatch = card.closest('#batchView');
+    $$('.tab', card).forEach((tab) => {
+      tab.addEventListener('click', () => {
+        $$('.tab', card).forEach((t) => t.classList.remove('active'));
+        tab.classList.add('active');
+        if (isBatch) {
+          state.batch.gender = tab.dataset.gender;
+          renderBatchVoices();
+        } else {
+          state.gender = tab.dataset.gender;
+          renderVoices();
+        }
+      });
     });
   });
 
@@ -333,9 +438,31 @@
     ev.target.textContent = hidden ? '展开' : '收起';
   });
 
-  /* ---------------- 文件上传 ---------------- */
+  /* ---------------- 模式切换 ---------------- */
+  $$('#modeSwitch .mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.mode;
+      if (mode === state.mode) return;
+      state.mode = mode;
+      $$('#modeSwitch .mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      $('#singleView').classList.toggle('hidden', mode !== 'single');
+      $('#batchView').classList.toggle('hidden', mode !== 'batch');
+      if (mode === 'batch') renderBatchTable();
+    });
+  });
+
+  /* ---------------- PPT 提取模式 ---------------- */
+  $('#pptxModeGroup').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-pptx-mode]');
+    if (!btn) return;
+    state.pptxMode = btn.dataset.pptxMode;
+    $$('#pptxModeGroup button').forEach((b) => b.classList.toggle('active', b === btn));
+  });
+
+  /* ---------------- 文件上传（单篇） ---------------- */
   const dropzone = $('#dropzone');
   const fileInput = $('#fileInput');
+  const ALLOWED_EXT = ['.doc', '.docx', '.txt', '.md', '.markdown', '.pptx', '.pdf'];
 
   dropzone.addEventListener('click', () => fileInput.click());
   dropzone.addEventListener('keydown', (ev) => {
@@ -370,10 +497,9 @@
   });
 
   async function uploadFile(file) {
-    const allowed = ['.doc', '.docx', '.txt', '.md', '.markdown'];
     const lower = file.name.toLowerCase();
-    if (!allowed.some((ext) => lower.endsWith(ext))) {
-      toast('仅支持 .docx / .doc / .txt / .md 文件', true);
+    if (!ALLOWED_EXT.some((ext) => lower.endsWith(ext))) {
+      toast('仅支持 .docx / .doc / .txt / .md / .pptx / .pdf 文件', true);
       return;
     }
     if (file.size > 20 * 1024 * 1024) {
@@ -381,8 +507,13 @@
       return;
     }
 
+    const isPptx = lower.endsWith('.pptx');
+    $('#pptxModeRow').classList.toggle('hidden', !isPptx);
+
     const form = new FormData();
     form.append('file', file);
+    form.append('pptx_mode', state.pptxMode);
+    form.append('slide_pause_ms', '1500');
 
     dropzone.classList.add('hidden');
     $('#fileChip').classList.remove('hidden');
@@ -395,7 +526,10 @@
       $('#textArea').value = text;
       state.lastFileBase = (data.suggested_name || '').replace(/\.mp3$/i, '');
       if (state.lastFileBase) $('#filenameInput').value = state.lastFileBase;
-      $('#fileMeta').textContent = `${data.char_count || 0} 字 · ${data.structure?.heading_count || 0} 标题 · ${data.structure?.paragraph_count || 0} 段`;
+      const typeLabel = data.file_type_label || '';
+      $('#fileMeta').textContent =
+        `${typeLabel ? typeLabel + ' · ' : ''}${data.char_count || 0} 字 · ` +
+        `${data.structure?.heading_count || 0} 标题 · ${data.structure?.paragraph_count || 0} 段`;
       $('#importHint').textContent = '已解析完成，可继续编辑正文或在任意位置插入停顿标记。';
       updateStats();
       toast('文档解析完成');
@@ -409,20 +543,13 @@
   $('#replaceFile').addEventListener('click', () => fileInput.click());
   $('#clearFile').addEventListener('click', () => {
     $('#fileChip').classList.add('hidden');
+    $('#pptxModeRow').classList.add('hidden');
     dropzone.classList.remove('hidden');
     $('#importHint').textContent = '不传文件也可以：直接在下方输入或粘贴中文内容。';
   });
 
-  /* ---------------- 编辑区工具 ---------------- */
+  /* ---------------- 编辑区统计 ---------------- */
   const textArea = $('#textArea');
-
-  function countManualPauses(text) {
-    return findPauseTokens(text).length;
-  }
-
-  function stripPauseTokens(text) {
-    return text.replace(PAUSE_TOKEN_RE, '');
-  }
 
   const HEADING_RE = [
     /^第[一二三四五六七八九十百千0-9]+[章节篇部讲节]/,
@@ -455,13 +582,28 @@
     return { headingCount, listCount };
   }
 
+  /** 统计涉及的角色数（面板默认音色 + 文本内切换标签）。 */
+  function countVoices(text) {
+    const ids = new Set([state.selectedVoice]);
+    findDirectives(text).forEach((d) => {
+      if (d.kind !== 'voice') return;
+      const raw = d.label.toLowerCase().replace(/[：:\s]/g, '');
+      if (['默认', 'default', '恢复默认'].includes(raw)) return;
+      if (['女声', 'female'].includes(raw)) { ids.add('zh-CN-XiaoxiaoNeural'); return; }
+      if (['男声', 'male'].includes(raw)) { ids.add('zh-CN-YunjianNeural'); return; }
+      const hit = VOICE_ALIASES[raw] || VOICE_ALIASES[d.label.trim()];
+      ids.add(hit || d.label.trim());
+    });
+    return ids.size;
+  }
+
   function computeLocalStats() {
     const raw = textArea.value || '';
-    const cleaned = stripPauseTokens(raw);
+    const cleaned = stripControlTags(raw);
     const chars = cleaned.replace(/\s/g, '').length;
     const lines = cleaned.split(/\n+/).filter((l) => l.trim());
     const paragraphs = lines.length;
-    const manualPauses = countManualPauses(raw);
+    const manualPauses = findPauseTokens(raw).length;
     const { headingCount, listCount } = classifyLines(lines);
 
     const p = state.fineDirty ? state.finePause : (PRESET_PAUSE[state.preset] || PRESET_PAUSE.standard);
@@ -492,15 +634,22 @@
       structEl.textContent = s.chars > 0
         ? `标题 ${s.headingCount} · 列表 ${s.listCount}`
         : '—';
+
+      const voices = s.chars > 0 ? countVoices(textArea.value || '') : 1;
+      const tag = $('#statVoices');
+      if (voices > 1) {
+        tag.textContent = `多角色：${voices} 位播音员`;
+        tag.classList.remove('hidden');
+      } else {
+        tag.classList.add('hidden');
+      }
     }, 120);
   }
 
   textArea.addEventListener('input', updateStats);
+  textArea.addEventListener('click', () => { state.lastInsertPos = textArea.selectionStart || 0; });
+  textArea.addEventListener('keyup', () => { state.lastInsertPos = textArea.selectionStart || 0; });
   $('#autoPauseToggle').addEventListener('change', updateStats);
-
-  textArea.addEventListener('scroll', () => {
-    // 保持自定义停顿浮层贴合（当前为静态区域，无需处理）
-  });
 
   /* ---------------- 智能清洗 ---------------- */
   $('#cleanBtn').addEventListener('click', async () => {
@@ -564,22 +713,42 @@
     }
   });
 
-  /* ---------------- 插入停顿 ---------------- */
+  /* ---------------- 光标插入 ---------------- */
   function insertAtCursor(snippet) {
-    const start = textArea.selectionStart || 0;
-    const end = textArea.selectionEnd || 0;
+    const start = typeof textArea.selectionStart === 'number'
+      ? textArea.selectionStart
+      : state.lastInsertPos;
+    const end = typeof textArea.selectionEnd === 'number' ? textArea.selectionEnd : start;
     const value = textArea.value || '';
 
-    // 若光标前已经有空白，避免重复空格
     let prefix = '';
-    if (start > 0 && !/\s/.test(value[start - 1]) && value[start - 1] !== '\n') {
-      prefix = ' ';
-    }
+    if (start > 0 && !/\s/.test(value[start - 1]) && value[start - 1] !== '\n') prefix = ' ';
     const insert = prefix + snippet + ' ';
     textArea.value = value.slice(0, start) + insert + value.slice(end);
     const pos = start + insert.length;
     textArea.focus();
     textArea.setSelectionRange(pos, pos);
+    state.lastInsertPos = pos;
+    updateStats();
+  }
+
+  /** 用包裹标签包住当前选中文字；没选中就插一对空标签。 */
+  function wrapSelection(open, close) {
+    const start = textArea.selectionStart || 0;
+    const end = textArea.selectionEnd || 0;
+    const value = textArea.value || '';
+    if (end > start) {
+      const sel = value.slice(start, end);
+      textArea.value = value.slice(0, start) + open + sel + close + value.slice(end);
+      const pos = start + open.length + sel.length + close.length;
+      textArea.focus();
+      textArea.setSelectionRange(pos, pos);
+      state.lastInsertPos = pos;
+    } else {
+      insertAtCursor(open + close);
+      const pos = textArea.selectionStart - close.length - 1;
+      textArea.setSelectionRange(pos, pos);
+    }
     updateStats();
   }
 
@@ -619,6 +788,109 @@
     customPauseBox.classList.add('hidden');
   }
 
+  /* ---------------- 🎭 切换角色 ---------------- */
+  function buildRoleMenu() {
+    const menu = $('#roleMenu');
+    const female = state.voices.filter((v) => v.gender === 'female');
+    const male = state.voices.filter((v) => v.gender === 'male');
+    const item = (v) =>
+      `<button class="menu-item" type="button" data-voice="${v.id}">
+         ${escapeHtml(v.name)}<span class="menu-sub">${escapeHtml(v.style || '')}</span>
+       </button>`;
+    menu.innerHTML =
+      '<div class="menu-label">女声</div>' +
+      female.map(item).join('') +
+      '<div class="menu-sep"></div><div class="menu-label">男声</div>' +
+      male.map(item).join('') +
+      '<div class="menu-sep"></div>' +
+      '<button class="menu-item" type="button" data-voice-quick="female">[女声]<span class="menu-sub">快捷</span></button>' +
+      '<button class="menu-item" type="button" data-voice-quick="male">[男声]<span class="menu-sub">快捷</span></button>' +
+      '<button class="menu-item" type="button" data-voice-default="1">恢复默认声音<span class="menu-sub">[默认声音]</span></button>';
+
+    menu.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.menu-item');
+      if (!btn) return;
+      let snippet = '';
+      if (btn.dataset.voice) {
+        const v = state.voices.find((x) => x.id === btn.dataset.voice);
+        snippet = `[声音:${v ? v.name : btn.dataset.voice}]`;
+      } else if (btn.dataset.voiceQuick) {
+        snippet = btn.dataset.voiceQuick === 'male' ? '[男声]' : '[女声]';
+      } else if (btn.dataset.voiceDefault) {
+        snippet = '[默认声音]';
+      }
+      if (snippet) insertAtCursor(snippet);
+      toggleMenu('#roleMenu', '#roleMenuBtn', false);
+    });
+  }
+
+  /* ---------------- 🎚 语气/语速 ---------------- */
+  const TONE_MENU = [
+    { label: '热情 (×1.06 / +10% / +3Hz)', snippet: '[语气:热情]' },
+    { label: '沉稳 (×0.92 / +5% / -3Hz)', snippet: '[语气:沉稳]' },
+    { label: '温柔 (×0.90 / -5% / +1Hz)', snippet: '[语气:温柔]' },
+    { label: '播报 (×1.03 / +8%)', snippet: '[语气:播报]' },
+  ];
+  const RATE_MENU = [
+    { label: '慢速 0.85x', snippet: '[慢速]' },
+    { label: '快速 1.15x', snippet: '[快速]' },
+    { label: '自定义语速', snippet: '[语速 1.0x]' },
+  ];
+
+  function buildToneMenu() {
+    const menu = $('#toneMenu');
+    menu.innerHTML =
+      '<div class="menu-label">包裹选中文字</div>' +
+      '<button class="menu-item" type="button" data-wrap="emphasis">重点强调<span class="menu-sub">[强调]</span></button>' +
+      '<button class="menu-item" type="button" data-wrap="soft">轻声补充<span class="menu-sub">[轻声]</span></button>' +
+      '<div class="menu-sep"></div><div class="menu-label">语气预设</div>' +
+      TONE_MENU.map((t, i) => `<button class="menu-item" type="button" data-tone="${i}">${escapeHtml(t.label)}</button>`).join('') +
+      '<div class="menu-sep"></div><div class="menu-label">语速</div>' +
+      RATE_MENU.map((t, i) => `<button class="menu-item" type="button" data-rate-quick="${i}">${escapeHtml(t.label)}</button>`).join('') +
+      '<div class="menu-sep"></div>' +
+      '<button class="menu-item" type="button" data-reset="1">恢复默认（全部）<span class="menu-sub">[恢复默认]</span></button>';
+
+    menu.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.menu-item');
+      if (!btn) return;
+      if (btn.dataset.wrap === 'emphasis') {
+        wrapSelection('[强调]', '[/强调]');
+      } else if (btn.dataset.wrap === 'soft') {
+        wrapSelection('[轻声]', '[/轻声]');
+      } else if (btn.dataset.tone !== undefined) {
+        insertAtCursor(TONE_MENU[Number(btn.dataset.tone)].snippet);
+      } else if (btn.dataset.rateQuick !== undefined) {
+        insertAtCursor(RATE_MENU[Number(btn.dataset.rateQuick)].snippet);
+      } else if (btn.dataset.reset) {
+        insertAtCursor('[恢复默认]');
+      }
+      toggleMenu('#toneMenu', '#toneMenuBtn', false);
+    });
+  }
+
+  function toggleMenu(menuSel, btnSel, force) {
+    const menu = $(menuSel);
+    const btn = $(btnSel);
+    const open = force === undefined ? menu.classList.contains('hidden') : force;
+    // 先关闭其它菜单
+    $$('.menu').forEach((m) => {
+      if (m !== menu) m.classList.add('hidden');
+    });
+    $$('.menu-wrap > button').forEach((b) => {
+      if (b !== btn) b.setAttribute('aria-expanded', 'false');
+    });
+    menu.classList.toggle('hidden', !open);
+    btn.setAttribute('aria-expanded', String(open));
+  }
+
+  $('#roleMenuBtn').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('#roleMenu', '#roleMenuBtn'); });
+  $('#toneMenuBtn').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('#toneMenu', '#toneMenuBtn'); });
+  $('#subtitleMenuBtn').addEventListener('click', (ev) => { ev.stopPropagation(); toggleMenu('#subtitleMenu', '#subtitleMenuBtn'); });
+  document.addEventListener('click', () => {
+    $$('.menu').forEach((m) => m.classList.add('hidden'));
+    $$('.menu-wrap > button').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  });
+
   /* ---------------- 清空文本 ---------------- */
   $('#clearTextBtn').addEventListener('click', () => {
     const hasText = (textArea.value || '').trim().length > 0;
@@ -640,13 +912,14 @@
   function setBusy(busy) {
     state.busy = busy;
     generateBtn.disabled = busy;
-    generateBtn.textContent = busy ? '正在生成…' : '开始生成 MP3 音频';
+    $('#progressArea').classList.toggle('hidden', !busy && !state.currentResult);
     if (!busy) {
       generateBtn.innerHTML =
         '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg> 开始生成 MP3 音频';
+    } else {
+      generateBtn.textContent = '正在生成…';
     }
     cancelBtn.classList.toggle('hidden', !busy);
-    $('#progressArea').classList.toggle('hidden', !busy);
   }
 
   async function startGenerate() {
@@ -667,12 +940,17 @@
       pause_profile: state.fineDirty ? state.finePause : null,
       filename: ($('#filenameInput').value || '').trim(),
       source_name: state.lastFileBase,
+      generate_subtitles: $('#subtitleToggle').checked,
+      split_by_chapter: $('#chapterToggle').checked,
+      parse_dialogue_prefix: $('#dialogueToggle').checked,
     };
 
     setBusy(true);
     setProgress(0, '正在提交任务…');
     stopPlayer();
     $('#playerArea').classList.add('hidden');
+    $('#chapterArea').classList.add('hidden');
+    $('#subtitlePreview').classList.add('hidden');
 
     try {
       const data = await api('/api/synthesize', {
@@ -689,6 +967,7 @@
   }
 
   function setProgress(pct, stageLabel) {
+    $('#progressArea').classList.remove('hidden');
     $('#progressBar').style.width = Math.max(0, Math.min(100, pct)) + '%';
     $('#progressPercent').textContent = Math.round(pct) + '%';
     if (stageLabel) $('#progressStage').textContent = stageLabel;
@@ -749,12 +1028,18 @@
     }
   }
 
+  /* ---------------- 完成：播放器 + 字幕 + 分章 ---------------- */
   function onComplete(result) {
-    state.currentAudio = result.audio_url || `/api/audio/${result.audio_filename}`;
+    state.currentResult = result;
     state.currentFilename = result.filename || result.audio_filename || 'audio.mp3';
+    state.currentAudio = result.audio_url || `/api/audio/${result.audio_filename}`;
+
+    const audioSrc = result.chapters && result.chapters.length
+      ? result.audio_url
+      : (result.audio_url || `/api/audio/${encodeURIComponent(result.audio_filename)}`);
 
     const player = $('#player');
-    player.src = result.audio_url + '?t=' + Date.now();
+    player.src = audioSrc + '?t=' + Date.now();
     player.playbackRate = 1;
     $('#playerArea').classList.remove('hidden');
 
@@ -762,18 +1047,161 @@
     downloadBtn.href = `/api/audio/${encodeURIComponent(result.audio_filename)}?download=1`;
     downloadBtn.setAttribute('download', state.currentFilename);
 
+    const voicePart = result.voice_count > 1
+      ? `多角色 ${result.voice_count} 位播音员`
+      : `${result.voice_name}（${result.gender_label}）`;
     $('#playerMeta').textContent =
-      `${result.filename} · ${result.voice_name}（${result.gender_label}）· ` +
-      `${result.char_count} 字 · 时长 ${result.duration_label}`;
+      `${result.filename} · ${voicePart} · ${result.char_count} 字 · 时长 ${result.duration_label}`;
 
     player.load();
     setProgress(100, '完成');
+
+    setupSubtitles(result);
+    setupChapters(result);
     toast('生成完成，可直接播放或下载');
+  }
+
+  function setupSubtitles(result) {
+    const subs = result.subtitles || {};
+    const btn = $('#subtitleMenuBtn');
+    const menu = $('#subtitleMenu');
+    const formats = Object.keys(subs);
+    if (!formats.length) {
+      btn.classList.add('hidden');
+      menu.classList.add('hidden');
+      $('#subtitlePreview').classList.add('hidden');
+      state.subtitleLines = [];
+      stopSubtitleSync();
+      return;
+    }
+    btn.classList.remove('hidden');
+    const labelMap = { srt: 'SRT 字幕', lrc: 'LRC 歌词', vtt: 'VTT 字幕' };
+    menu.innerHTML = formats
+      .map((fmt) => {
+        const name = subs[fmt];
+        return `<a class="menu-item" href="/api/subtitles/${encodeURIComponent(name)}?download=1" download>
+          ${escapeHtml(labelMap[String(fmt).toLowerCase()] || String(fmt).toUpperCase())}
+          <span class="menu-sub">.${escapeHtml(fmt)}</span>
+        </a>`;
+      })
+      .join('');
+
+    // 拉取 SRT 做实时高亮
+    const srtName = subs.srt || subs.vtt;
+    if (srtName) {
+      const fmt = subs.srt ? 'srt' : 'vtt';
+      fetch(`/api/subtitles/${encodeURIComponent(srtName)}`)
+        .then((r) => (r.ok ? r.text() : ''))
+        .then((txt) => {
+          state.subtitleLines = parseSrt(txt);
+          startSubtitleSync();
+        })
+        .catch(() => { state.subtitleLines = []; });
+    }
+  }
+
+  function parseTimeTag(stamp) {
+    const m = /(\d+):(\d+):(\d+)[,.](\d+)/.exec(stamp.trim());
+    if (!m) return 0;
+    return ((+m[1]) * 3600 + (+m[2]) * 60 + (+m[3])) * 1000 + (+m[4]);
+  }
+
+  function parseSrt(text) {
+    const lines = [];
+    String(text || '')
+      .replace(/\r\n/g, '\n')
+      .split(/\n{2,}/)
+      .forEach((block) => {
+        const rows = block.split('\n').filter((r) => r.trim());
+        const tIdx = rows.findIndex((r) => r.includes('-->'));
+        if (tIdx < 0) return;
+        const [a, b] = rows[tIdx].split('-->');
+        const body = rows.slice(tIdx + 1).join(' ').trim();
+        if (!body) return;
+        lines.push({ start: parseTimeTag(a), end: parseTimeTag(b), text: body });
+      });
+    return lines;
+  }
+
+  function startSubtitleSync() {
+    stopSubtitleSync();
+    if (!state.subtitleLines.length) {
+      $('#subtitlePreview').classList.add('hidden');
+      return;
+    }
+    $('#subtitlePreview').classList.remove('hidden');
+    const player = $('#player');
+    const render = () => {
+      const ms = player.currentTime * 1000;
+      const hit = state.subtitleLines.find((l) => ms >= l.start - 80 && ms <= l.end + 120);
+      const el = $('#subtitlePreview');
+      if (hit) {
+        if (el.dataset.text !== hit.text) {
+          el.dataset.text = hit.text;
+          el.textContent = hit.text;
+        }
+      } else if (!el.dataset.text) {
+        el.textContent = state.subtitleLines[0].text;
+        el.dataset.text = state.subtitleLines[0].text;
+      }
+    };
+    render();
+    state.subtitleTimer = setInterval(render, 220);
+  }
+
+  function stopSubtitleSync() {
+    if (state.subtitleTimer) {
+      clearInterval(state.subtitleTimer);
+      state.subtitleTimer = null;
+    }
+  }
+
+  function setupChapters(result) {
+    const area = $('#chapterArea');
+    const list = $('#chapterList');
+    const chapters = result.chapters || [];
+    if (!chapters.length) {
+      area.classList.add('hidden');
+      return;
+    }
+    area.classList.remove('hidden');
+    $('#zipBtn').href = result.zip_url || '#';
+    $('#zipBtn').classList.toggle('hidden', !result.zip_url);
+    list.innerHTML = '';
+    chapters.forEach((ch) => {
+      const row = document.createElement('div');
+      row.className = 'chapter-item';
+      const subs = ch.subtitles || {};
+      const subLinks = Object.keys(subs)
+        .map((fmt) => `<a class="link-btn" href="/api/subtitles/${encodeURIComponent(subs[fmt])}?download=1" download>${fmt.toUpperCase()}</a>`)
+        .join(' ');
+      row.innerHTML = `
+        <span class="chapter-index">${ch.index}</span>
+        <span class="chapter-name" title="${escapeHtml(ch.title || '')}">${escapeHtml(ch.filename || ch.title || '')}</span>
+        <span class="chapter-dur">${escapeHtml(ch.duration_label || '')}</span>
+        <span class="chapter-ops">
+          <button class="link-btn" type="button" data-act="play">试听</button>
+          <a class="link-btn" href="/api/audio/${encodeURIComponent(ch.audio_filename)}?download=1" download>下载</a>
+          ${subLinks}
+        </span>`;
+      row.querySelector('[data-act="play"]').addEventListener('click', () => {
+        const player = $('#player');
+        $('#playerArea').classList.remove('hidden');
+        $('#playerMeta').textContent = `${ch.filename} · ${ch.duration_label || ''}`;
+        player.src = `/api/audio/${encodeURIComponent(ch.audio_filename)}?t=${Date.now()}`;
+        player.load();
+        player.play().catch(() => toast('播放失败，请重试', true));
+        $('#downloadBtn').href = `/api/audio/${encodeURIComponent(ch.audio_filename)}?download=1`;
+        $('#downloadBtn').setAttribute('download', ch.filename);
+      });
+      list.appendChild(row);
+    });
   }
 
   function stopPlayer() {
     const player = $('#player');
     try { player.pause(); } catch (e) { /* ignore */ }
+    stopSubtitleSync();
   }
 
   /* ---------------- 播放倍速 ---------------- */
@@ -781,11 +1209,340 @@
     const btn = ev.target.closest('button[data-rate]');
     if (!btn) return;
     $$('#playRateTabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    const player = $('#player');
-    player.playbackRate = parseFloat(btn.dataset.rate);
+    $('#player').playbackRate = parseFloat(btn.dataset.rate);
   });
 
-  /* ---------------- 历史记录 ---------------- */
+  /* ============================================================
+     批量转换
+     ============================================================ */
+  const batchDropzone = $('#batchDropzone');
+  const batchFileInput = $('#batchFileInput');
+
+  batchDropzone.addEventListener('click', () => batchFileInput.click());
+  batchDropzone.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); batchFileInput.click(); }
+  });
+  ['dragenter', 'dragover'].forEach((evName) => {
+    batchDropzone.addEventListener(evName, (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      batchDropzone.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach((evName) => {
+    batchDropzone.addEventListener(evName, (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      batchDropzone.classList.remove('dragover');
+    });
+  });
+  batchDropzone.addEventListener('drop', (ev) => {
+    const files = ev.dataTransfer && ev.dataTransfer.files;
+    if (files && files.length) batchUpload(Array.from(files));
+  });
+  batchFileInput.addEventListener('change', () => {
+    if (batchFileInput.files && batchFileInput.files.length) {
+      batchUpload(Array.from(batchFileInput.files));
+      batchFileInput.value = '';
+    }
+  });
+
+  function renderBatchVoices() {
+    bindVoiceGrid(
+      $('#batchVoiceGrid'),
+      state.voices.filter((v) => v.gender === state.batch.gender),
+      state.batch.voice,
+      (id) => {
+        state.batch.voice = id;
+        $$('#batchVoiceGrid .voice-card-item').forEach((el) => {
+          el.classList.toggle('selected', el.dataset.voiceId === id);
+        });
+      }
+    );
+  }
+
+  $('#batchRateSlider').addEventListener('input', (ev) => {
+    state.batch.rate = parseFloat(ev.target.value);
+    $('#batchRateValue').textContent = state.batch.rate.toFixed(2) + 'x';
+  });
+
+  $('#batchPresetGroup').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-preset]');
+    if (!btn) return;
+    state.batch.preset = btn.dataset.preset;
+    $$('#batchPresetGroup button').forEach((b) => b.classList.toggle('active', b === btn));
+  });
+
+  async function batchUpload(files) {
+    const ok = files.filter((f) => ALLOWED_EXT.some((ext) => f.name.toLowerCase().endsWith(ext)));
+    if (!ok.length) {
+      toast('请选择 .docx / .doc / .txt / .md / .pptx / .pdf 文件', true);
+      return;
+    }
+    if (state.batch.items.length + ok.length > 30) {
+      toast('单批最多 30 个文件，请分批上传', true);
+      return;
+    }
+    const form = new FormData();
+    ok.forEach((f) => form.append('files', f));
+    form.append('pptx_mode', state.pptxMode);
+    form.append('slide_pause_ms', '1500');
+
+    $('#batchStatus').textContent = '正在解析…';
+    try {
+      const data = await api('/api/batch/upload', { method: 'POST', body: form });
+      (data.items || []).forEach((it) => {
+        state.batch.items.push({
+          itemId: it.item_id,
+          filename: it.filename,
+          fileTypeLabel: it.file_type_label || '',
+          charCount: it.char_count || 0,
+          status: it.status || 'pending',
+          statusLabel: it.status_label || '等待中',
+          progress: 0,
+          error: it.error || '',
+          preview: it.text_preview || '',
+          audioUrl: '',
+          audioFilename: '',
+          subtitles: {},
+        });
+      });
+      renderBatchTable();
+      const failed = state.batch.items.filter((i) => i.status === 'failed').length;
+      $('#batchStatus').textContent =
+        `共 ${state.batch.items.length} 个文件` + (failed ? `，${failed} 个解析失败` : '');
+      toast(`已加入 ${data.ready || 0} 个文件` + (data.failed ? `，${data.failed} 个失败` : ''));
+    } catch (err) {
+      $('#batchStatus').textContent = '解析失败';
+      toast('批量上传失败：' + err.message, true);
+    }
+  }
+
+  const STATUS_CLASS = { pending: '', running: 'running', done: 'done', failed: 'failed' };
+
+  function renderBatchTable() {
+    const body = $('#batchTableBody');
+    const items = state.batch.items;
+    if (!items.length) {
+      body.innerHTML = '<tr class="batch-empty"><td colspan="5">还没有文件，先在上方拖入或选择文档。</td></tr>';
+      return;
+    }
+    body.innerHTML = '';
+    items.forEach((it, idx) => {
+      const tr = document.createElement('tr');
+      const cls = STATUS_CLASS[it.status] || '';
+      const ops = [];
+      if (it.status === 'done') {
+        ops.push(`<button class="link-btn" type="button" data-act="play" data-idx="${idx}">试听</button>`);
+        ops.push(`<a class="link-btn" href="/api/audio/${encodeURIComponent(it.audioFilename)}?download=1" download>下载</a>`);
+        if (it.subtitles && it.subtitles.srt) {
+          ops.push(`<a class="link-btn" href="/api/subtitles/${encodeURIComponent(it.subtitles.srt)}?download=1" download>字幕</a>`);
+        }
+      }
+      if (it.status === 'failed') {
+        ops.push(`<button class="link-btn" type="button" data-act="retry" data-idx="${idx}">失败重试</button>`);
+      }
+      if (it.status !== 'running') {
+        ops.push(`<button class="link-btn danger" type="button" data-act="remove" data-idx="${idx}">移除</button>`);
+      }
+      const statusText = it.status === 'running'
+        ? `合成中 ${Math.round(it.progress || 0)}%`
+        : (it.statusLabel || '等待中');
+      tr.innerHTML = `
+        <td>
+          <span class="batch-name" title="${escapeHtml(it.filename)}">${escapeHtml(it.filename)}</span>
+          <span class="batch-preview">${escapeHtml(it.preview || '')}</span>
+          ${it.error ? `<span class="batch-error">${escapeHtml(it.error)}</span>` : ''}
+        </td>
+        <td class="col-type"><span class="type-badge">${escapeHtml(it.fileTypeLabel || '—')}</span></td>
+        <td class="col-chars">${it.charCount || 0}</td>
+        <td class="col-status">
+          <span class="status-badge ${cls}"><span class="status-dot"></span>${escapeHtml(statusText)}</span>
+        </td>
+        <td class="col-ops"><span class="batch-ops">${ops.join(' ')}</span></td>`;
+      body.appendChild(tr);
+    });
+
+    body.querySelectorAll('[data-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.idx);
+        const item = state.batch.items[idx];
+        if (!item) return;
+        if (btn.dataset.act === 'play') {
+          const player = $('#player');
+          $('#playerArea').classList.remove('hidden');
+          $('#playerMeta').textContent = `${item.filename} · ${item.charCount} 字`;
+          player.src = `/api/audio/${encodeURIComponent(item.audioFilename)}?t=${Date.now()}`;
+          player.load();
+          player.play().catch(() => toast('播放失败，请重试', true));
+        } else if (btn.dataset.act === 'retry') {
+          batchRetry(item);
+        } else if (btn.dataset.act === 'remove') {
+          state.batch.items.splice(idx, 1);
+          renderBatchTable();
+        }
+      });
+    });
+  }
+
+  $('#batchClearBtn').addEventListener('click', () => {
+    if (state.batch.running) {
+      toast('批量任务进行中，请先取消', true);
+      return;
+    }
+    if (state.batch.items.length && !confirm('确定清空任务清单？')) return;
+    state.batch.items = [];
+    state.batch.zipUrl = '';
+    $('#batchZipBtn').classList.add('hidden');
+    $('#batchProgressArea').classList.add('hidden');
+    $('#batchStatus').textContent = '尚未上传';
+    renderBatchTable();
+  });
+
+  $('#batchStartBtn').addEventListener('click', batchStart);
+  $('#batchCancelBtn').addEventListener('click', batchCancel);
+
+  async function batchStart() {
+    const ready = state.batch.items.filter((i) => i.itemId && i.status !== 'done' && i.status !== 'running');
+    if (!ready.length) {
+      toast('没有待处理的文件', true);
+      return;
+    }
+    const payload = {
+      item_ids: ready.map((i) => i.itemId),
+      voice_id: state.batch.voice,
+      rate: state.batch.rate,
+      auto_pause: $('#batchAutoPauseToggle').checked,
+      preset: state.batch.preset,
+      generate_subtitles: $('#batchSubtitleToggle').checked,
+      parse_dialogue_prefix: false,
+    };
+
+    setBatchRunning(true);
+    $('#batchProgressArea').classList.remove('hidden');
+    $('#batchZipBtn').classList.add('hidden');
+    setBatchProgress(0, '正在启动…');
+
+    try {
+      const data = await api('/api/batch/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      state.batch.batchId = data.batch_id;
+      state.batch.items.forEach((i) => {
+        if (ready.some((r) => r.itemId === i.itemId)) {
+          i.status = 'pending';
+          i.statusLabel = '等待中';
+          i.progress = 0;
+          i.error = '';
+        }
+      });
+      renderBatchTable();
+      pollBatch(data.batch_id);
+    } catch (err) {
+      setBatchRunning(false);
+      toast('启动失败：' + err.message, true);
+    }
+  }
+
+  function setBatchRunning(running) {
+    state.batch.running = running;
+    $('#batchStartBtn').disabled = running;
+    $('#batchCancelBtn').classList.toggle('hidden', !running);
+  }
+
+  function setBatchProgress(pct, label) {
+    $('#batchProgressBar').style.width = Math.max(0, Math.min(100, pct)) + '%';
+    $('#batchProgressPercent').textContent = Math.round(pct) + '%';
+    if (label) $('#batchProgressStage').textContent = label;
+  }
+
+  function pollBatch(batchId) {
+    clearTimeout(state.batch.pollTimer);
+    const tick = async () => {
+      try {
+        const data = await api(`/api/batch/${encodeURIComponent(batchId)}`);
+        const label = data.message ||
+          `已完成 ${data.done_count || 0}/${data.count || 0}` +
+          (data.failed_count ? `，失败 ${data.failed_count}` : '');
+        setBatchProgress(data.progress || 0, label);
+
+        (data.items || []).forEach((it) => {
+          const local = state.batch.items.find((x) => x.itemId === it.item_id);
+          if (!local) return;
+          local.status = it.status;
+          local.statusLabel = it.status_label || local.statusLabel;
+          local.progress = it.progress || 0;
+          local.error = it.error || '';
+          local.charCount = it.char_count || local.charCount;
+          if (it.result) {
+            local.audioFilename = it.result.audio_filename || '';
+            local.audioUrl = it.result.audio_url || '';
+            local.subtitles = it.result.subtitles || {};
+          }
+        });
+        renderBatchTable();
+
+        if (['done', 'failed', 'cancelled'].includes(data.status)) {
+          setBatchRunning(false);
+          state.batch.batchId = null;
+          if (data.zip_url) {
+            state.batch.zipUrl = data.zip_url;
+            $('#batchZipBtn').href = data.zip_url;
+            $('#batchZipBtn').classList.remove('hidden');
+          }
+          $('#batchStatus').textContent =
+            `完成 ${data.done_count || 0}/${data.count || 0}` +
+            (data.failed_count ? `，失败 ${data.failed_count}` : '');
+          if (data.status === 'cancelled') toast('批量任务已取消');
+          else if (data.failed_count) toast(`批量完成，${data.failed_count} 个失败可重试`, true);
+          else toast('批量转换全部完成');
+          loadHistory();
+          return;
+        }
+        state.batch.pollTimer = setTimeout(tick, 900);
+      } catch (err) {
+        setBatchRunning(false);
+        toast('批量进度查询失败：' + err.message, true);
+      }
+    };
+    tick();
+  }
+
+  async function batchCancel() {
+    if (!state.batch.batchId) return;
+    try {
+      await api(`/api/batch/${encodeURIComponent(state.batch.batchId)}/cancel`, { method: 'POST' });
+      setBatchProgress(0, '正在取消…');
+    } catch (err) {
+      toast('取消失败：' + err.message, true);
+    }
+  }
+
+  async function batchRetry(item) {
+    if (!state.batch.batchId) {
+      toast('请先启动批量任务再重试', true);
+      return;
+    }
+    try {
+      const data = await api(
+        `/api/batch/${encodeURIComponent(state.batch.batchId)}/retry/${encodeURIComponent(item.itemId)}`,
+        { method: 'POST' }
+      );
+      item.status = 'pending';
+      item.statusLabel = '等待中';
+      item.error = '';
+      renderBatchTable();
+      setBatchRunning(true);
+      pollBatch(data.batch.batch_id);
+      toast('已重新排队');
+    } catch (err) {
+      toast('重试失败：' + err.message, true);
+    }
+  }
+
+  /* ============================================================
+     历史记录
+     ============================================================ */
   async function loadHistory() {
     try {
       const data = await api('/api/history');
@@ -808,13 +1565,24 @@
       const item = document.createElement('div');
       item.className = 'history-item';
       const genderClass = rec.gender_label === '男声' ? 'male' : '';
+      const subLinks = rec.subtitles
+        ? Object.keys(rec.subtitles)
+            .map((fmt) => `<a class="btn btn-chip" href="/api/subtitles/${encodeURIComponent(rec.subtitles[fmt])}?download=1" download>${fmt.toUpperCase()}</a>`)
+            .join('')
+        : '';
+      const zipLink = rec.zip_filename
+        ? `<a class="btn btn-chip" href="/api/archives/${encodeURIComponent(rec.zip_filename)}?download=1" download>ZIP</a>`
+        : '';
+      const voicePart = rec.voice_count > 1
+        ? `多角色 ${rec.voice_count} 位`
+        : `${escapeHtml(rec.voice_name || '')} · ${escapeHtml(rec.gender_label || '')}`;
       item.innerHTML = `
         <div class="history-top">
           <div>
             <div class="history-title">${escapeHtml(rec.title || rec.filename)}</div>
             <p class="history-sub">
-              <span class="gender-tag ${genderClass}">${escapeHtml(rec.voice_name || '')} · ${escapeHtml(rec.gender_label || '')}</span>
-              &nbsp;${rec.char_count || 0} 字 · ${rec.duration_label || ''}<br>
+              <span class="gender-tag ${genderClass}">${voicePart}</span>
+              &nbsp;${rec.char_count || 0} 字 · ${escapeHtml(rec.duration_label || '')}<br>
               ${escapeHtml(rec.created_at_label || '')} · ${escapeHtml(rec.filename || '')}
             </p>
           </div>
@@ -822,12 +1590,11 @@
         <div class="history-actions">
           <button class="btn btn-chip" data-action="play" type="button">试听</button>
           <a class="btn btn-chip" href="/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1" download>下载</a>
+          ${subLinks}${zipLink}
           <button class="btn btn-chip" data-action="load" type="button">载入原文</button>
           <button class="btn btn-chip danger-text" data-action="delete" type="button">删除</button>
         </div>`;
-      item.querySelector('[data-action="play"]').addEventListener('click', () => {
-        playHistory(rec);
-      });
+      item.querySelector('[data-action="play"]').addEventListener('click', () => playHistory(rec));
       item.querySelector('[data-action="load"]').addEventListener('click', () => loadHistoryText(rec));
       item.querySelector('[data-action="delete"]').addEventListener('click', () => deleteHistory(rec));
       list.appendChild(item);
@@ -844,12 +1611,20 @@
     player.play().catch(() => toast('播放失败，请重试', true));
     $('#downloadBtn').href = `/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1`;
     $('#downloadBtn').setAttribute('download', rec.filename);
+    setupSubtitles(rec);
+    setupChapters(rec);
     closeDrawer();
   }
 
   async function loadHistoryText(rec) {
     try {
       const detail = await api(`/api/history/${encodeURIComponent(rec.id)}`);
+      if (state.mode !== 'single') {
+        state.mode = 'single';
+        $$('#modeSwitch .mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === 'single'));
+        $('#singleView').classList.remove('hidden');
+        $('#batchView').classList.add('hidden');
+      }
       textArea.value = detail.text || '';
       $('#filenameInput').value = (detail.title || '').replace(/\.mp3$/i, '');
       if (detail.voice_id) {
@@ -857,7 +1632,10 @@
         const voice = state.voices.find((v) => v.id === detail.voice_id);
         if (voice && voice.gender !== state.gender) {
           state.gender = voice.gender;
-          $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.gender === voice.gender));
+          $$('.card.voice-card .tab').forEach((t) => {
+            if (t.closest('#batchView')) return;
+            t.classList.toggle('active', t.dataset.gender === voice.gender);
+          });
           renderVoices();
         }
       }
@@ -871,7 +1649,7 @@
   }
 
   async function deleteHistory(rec) {
-    if (!confirm(`确定删除「${rec.title || rec.filename}」？对应 MP3 文件也会一并删除。`)) return;
+    if (!confirm(`确定删除「${rec.title || rec.filename}」？对应 MP3、字幕与压缩包也会一并删除。`)) return;
     try {
       await api(`/api/history/${encodeURIComponent(rec.id)}`, { method: 'DELETE' });
       await loadHistory();
@@ -909,6 +1687,7 @@
     if (ev.key === 'Escape') {
       closeDrawer();
       customPauseBox.classList.add('hidden');
+      $$('.menu').forEach((m) => m.classList.add('hidden'));
     }
   });
 
@@ -916,6 +1695,7 @@
   function init() {
     applyPresetToFine('standard');
     updatePresetHint();
+    buildToneMenu();
     checkHealth();
     loadVoices();
     loadHistory();

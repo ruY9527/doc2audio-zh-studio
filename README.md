@@ -1,16 +1,18 @@
 # 中文语音工坊 · Doc2Audio
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![CI](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![edge-tts](https://img.shields.io/badge/TTS-edge--tts-2563EB)](https://github.com/rany2/edge-tts)
+[![Version](https://img.shields.io/badge/version-2.0.0-2563EB)](plan/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#许可证)
-[![Tests](https://img.shields.io/badge/tests-158%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-240%20passed-brightgreen)](tests/)
 
-**把中文 Word 文档、纯文本文件，或直接粘贴的文本，转换成连贯自然、不断断续续、可按结构自动停顿的中文 MP3 音频。**
+**把中文 Word / PPT / PDF 文档、纯文本文件，或直接粘贴的文本，转换成连贯自然、不断断续续、可按结构自动停顿的中文 MP3 音频，并同步产出精准字幕。**
 
 零构建、零外部 ffmpeg 依赖、本地一键启动的文档转语音工作台。
 
-- **后端**：FastAPI + edge-tts + python-docx + pydub + imageio-ffmpeg
+- **后端**：FastAPI + edge-tts + python-docx + python-pptx + pypdf + pydub + imageio-ffmpeg
 - **前端**：HTML + CSS + 原生 JavaScript，无需 Node.js / npm 构建
 - **开箱即用**：`imageio-ffmpeg` 自带 ffmpeg 二进制，不需要手动装 ffmpeg 或配置系统 PATH
 - **纯本地运行**：文档与音频都在本机处理，只有语音合成调用微软在线语音服务
@@ -21,6 +23,11 @@
 | 拼接处「啪」的爆音 | 每块先裁首尾冗余静音，再加 12ms 淡入淡出 |
 | 标题、段落、列表停顿一样长 | 按语义角色分别插入，三档预设 + 可折叠精细调节 |
 | 想在稿子里精确控节奏 | 支持 `[停顿 2秒]`、`[pause]`、`[break 1.5s]`、`<break time="1s"/>` 等标签 |
+| 多角色对话要换声音 | `[声音:云健]` / `[女声]` / `[默认声音]`，切换处自动补 300ms 柔和换人间隙 |
+| 某一段想说得慢一点、重一点 | `[语速 0.85x]` / `[语气:沉稳]` / `[强调]…[/强调]`，不污染正文 |
+| 要字幕做视频配音 | 一条命令同步产出 `.srt` / `.lrc` / `.vtt`，时间轴与 MP3 毫秒级对齐 |
+| PPT、PDF 也想直接念 | `.pptx` 三种提取模式（智能优先备注）+ `.pdf` 页眉页脚剔除与断行合并 |
+| 十几份文档要一起转 | 批量队列最多 30 个文件，单文件失败不中断整批，完成后自动打包 `.zip` |
 | 不想配环境 | `pip install -r requirements.txt` 之后 `python app.py` 即可 |
 
 ---
@@ -29,6 +36,15 @@
 
 - [快速开始](#一快速开始)
 - [核心能力](#二核心能力)
+  - [1. 防断断续续](#1-防断断续续本项目最关键的设计)
+  - [2. 智能停顿 + 手动停顿](#2-智能停顿--手动停顿)
+  - [3. V2 指令标签总览](#3-v2-指令标签总览多角色--局部语速语气)
+  - [4. 同步精准字幕](#4-同步精准字幕srt--lrc--vtt)
+  - [5. PPT / PDF 导入](#5-ppt--pdf-导入)
+  - [6. 分章拆分 + 批量队列](#6-分章拆分--批量队列)
+  - [7. 输入方式](#7-输入方式)
+  - [8. 播音员](#8-播音员)
+  - [9. 合成与交付](#9-合成与交付)
 - [目录结构](#三目录结构)
 - [API 契约](#四api-契约)
 - [测试](#五测试)
@@ -104,18 +120,113 @@ python app.py
   - 规范化：点「✨ 智能清洗」「标出自动停顿」会把异构标签统一成 `[停顿 X秒]`，所见即所得；不点清洗直接合成也同样生效，标签绝不会被朗读出来。
   - 连续标签（如 `[pause][break]`）会合并成一段静音，中间不产生空语音块。
 
-### 3. 输入方式
+### 3. V2 指令标签总览（多角色 + 局部语速/语气）
+
+所有指令标签都由同一个词法扫描器处理：**绝不进入正文、绝不朗读、不计字数、不破坏自然段连贯性**。切换点之前累积的文本会先作为一个 speech 块冲刷出去，所以同一角色、同一语速语气的连续正文仍然满足「≤600 字整段合成」。
+
+**角色切换（持续生效，直到下一个同类标签或恢复默认）**
+
+| 写法 | 效果 |
+| :--- | :--- |
+| `[声音:晓晓]` `[声音：云健]` `[音色:晓伊]` `[角色:云希]` `[播音员:云扬]` | 切换到指定播音员（支持中文名 / 别名 / 完整 Edge Voice ID） |
+| `[voice:zh-CN-YunjianNeural]` `[voice:晓晓]` | 英文写法等价 |
+| `[女声]` `[female]` | 切到默认女声（晓晓） |
+| `[男声]` `[male]` | 切到默认男声（云健） |
+| `[默认声音]` `[恢复声音]` `[声音:默认]` `[voice:default]` | 回到右侧面板选中的音色 |
+| 行首 `晓晓：` `云健：` `女：` `男：` | 需勾选「识别对话前缀」；开启后只朗读冒号后的台词 |
+
+角色切换处若中间没有显式停顿，自动补 **300ms** 柔和换人间隙（`VOICE_SWITCH_GAP_MS`），并叠加 12ms 淡入淡出，听感自然不突兀。
+
+**局部语速 / 音量 / 音高 / 语气（持续生效）**
+
+| 类别 | 写法 | 范围 |
+| :--- | :--- | :--- |
+| 语速 | `[语速 0.85x]` `[语速:1.2]` `[rate 0.9x]` `[慢速]` `[快速]` `[中速]` `[很慢]` `[很快]` `[恢复语速]` | 0.6 ~ 1.6（`120%` 会折算成 1.2） |
+| 音量 | `[音量 +15%]` `[音量 -10%]` `[volume +20%]` `[轻声]` `[大声]` `[响亮]` `[恢复音量]` | -50% ~ +50% |
+| 音高 | `[音高 +3Hz]` `[pitch -2Hz]` `[恢复音高]` | -15Hz ~ +15Hz |
+| 语气 | `[语气:热情]` `[语气：沉稳]` `[语气:温柔]` `[播报]` `[恢复语气]` | 见下表 |
+| 一键重置 | `[恢复默认]` `[reset]` `[重置全部]` | 音色 + 语速 + 音量 + 音高 + 语气全部回默认 |
+
+**语气预设映射**（原生参数，不使用不稳定的 `<mstts:express-as>`）
+
+| 语气 | 语速 | 音量 | 音高 |
+| :--- | ---: | ---: | ---: |
+| 热情 / 欢快 | ×1.06 | +10% | +3Hz |
+| 沉稳 / 严肃 | ×0.92 | +5% | -3Hz |
+| 温柔 / 舒缓 | ×0.90 | -5% | +1Hz |
+| 播报 / 新闻 | ×1.03 | +8% | +0Hz |
+| 默认 / 标准 | ×1.00 | 0 | 0 |
+
+**包裹型（只作用于中间那段文字）**
+
+| 写法 | 效果 |
+| :--- | :--- |
+| `[强调]这段要重读[/强调]` | ×0.92、+12%、+2Hz，结束后恢复 |
+| `[轻声]这句小声说[/轻声]` | ×0.94、-15%，结束后恢复 |
+
+括号兼容 `[ ]`、`［ ］`、`【 】`；**刻意不支持圆括号**，因为中文正文里「（强调）」「（轻声）」常是普通注释，强行解析会误伤。
+
+### 4. 同步精准字幕（`.srt` / `.lrc` / `.vtt`）
+
+- **采集**：流式合成时同步收集 edge-tts 的 `WordBoundary` / `SentenceBoundary` 事件，记录 `offset` 与 `duration`（100ns → ms）。若服务端没返回边界事件，自动降级为「按标点切句 + 按字符比例分配时间」。
+- **时间轴对齐**：拼接阶段维护全局游标 `cursor_ms`，每块先裁首尾静音再累加，块内事件减去被裁掉的头部时长后整体偏移到游标位置——所以字幕与最终 MP3 **毫秒级严丝合缝**（实测末条结束时间与 MP3 总时长完全相等）。
+- **智能断行**：单条 16~22 个中文字（硬上限 26），优先在 `，。！？；：、` 与词边界断开，不拆完整词，剔除尾部孤立标点，相邻两条绝不重叠。
+- **三种格式**：`00:00:01,200 --> 00:00:04,850`（SRT）、`[00:01.20]文本`（LRC）、`WEBVTT` + `00:00:01.200 --> 00:00:04.850`（VTT）。
+- **前端**：右侧「同步生成字幕」默认开启；播放器旁「⬇ 下载字幕」带三格式下拉；播放时按时间轴高亮当前字幕行。删除历史记录会同步清理字幕文件。
+
+### 5. PPT / PDF 导入
+
+**`.pptx` 三种提取模式**（上传后自动出现模式选择器）
+
+| 模式 | 行为 |
+| :--- | :--- |
+| `smart`（默认） | 该页有非空备注 → 读备注；没有备注 → 读标题 + 正文 |
+| `notes_only` | 只读备注，适合「演讲稿写在备注里」的场景 |
+| `slides_and_notes` | 正文 + 备注都读，适合自学复习 |
+
+- 每页标题按 heading 处理（停顿更长），页内正文按自然段处理
+- 每页结束自动插入翻页停顿，默认 `[停顿 1.5秒]`，可通过 `slide_pause_ms` 调 0~5000ms
+- 自动跳过纯页码文本框（`1`、`- 3 -`、`第 2 页`）与空占位符
+
+**`.pdf` 正文提取**
+
+- ≥3 页时统计每页**首行与末行**，同一 ≤40 字短行在超过 50% 页面重复 → 判为页眉页脚并剔除
+- 独立页码行（`- 3 -`、`第 2 页`、`3 / 10`）单独过滤
+- PDF 的硬换行接入 `clean_text()` 的段内合并，不会把一句话拆成好几段
+- 有效字符几乎为 0 时返回 HTTP 400：「未在 PDF 中提取到可复制文字，该文件可能是纯图片扫描版 PDF。请先用 OCR 工具识别成文字，或改用 .docx / .txt 上传。」
+
+### 6. 分章拆分 + 批量队列
+
+**分章拆分**（右侧复选框，默认关闭）
+
+- 按 Heading 1 或 `第X章/篇/部`、`一、` 形式的一级标题划分章节
+- 首个一级标题之前的内容自动归为 `00_前言`
+- 输出 `01_第一章_项目背景.mp3` / `02_第二章_…….mp3` + 同名 `.srt/.lrc/.vtt`，并打包 `{原文件名}_分章音频.zip`
+- 不足 2 个一级标题时自动回退单文件并给出温和提示
+- 前端切换为分章列表视图，每章独立试听/下载，顶部「📦 一键打包下载全部 (.zip)」
+
+**批量队列**（顶部「批量转换」Tab）
+
+- 多文件拖拽（单批上限 30 个），表格实时显示文件名、格式徽标、解析字数、状态、操作
+- 右侧复用播音员、语速、停顿节奏、字幕开关作为统一模板
+- 后端 2 路并发（避免微软限流）执行：解析 → 清洗 → 合成 → 字幕
+- **单文件失败不中断整批**，失败行可单独重试
+- 全部结束后自动打包 `批量音频_MMDD_HHMM.zip`，也支持中途取消
+
+### 7. 输入方式
 
 | 类型 | 说明 |
 | :--- | :--- |
 | `.docx` | python-docx 解析，保留标题/列表样式，表格按行用中文标点串成自然句 |
 | `.doc` | Windows 优先用本机 Word（pywin32）静默转换；否则找 LibreOffice；两者都没有会返回中文提示，让你另存为 `.docx` |
+| `.pptx` | python-pptx 解析，三种提取模式 + 自动翻页停顿 |
+| `.pdf` | pypdf 提取正文，页眉页脚剔除 + 硬换行合并 + 扫描件友好提示 |
 | `.txt` / `.md` | UTF-8 / GB18030 自动探测；Markdown 的 `#` 标题、`- ` 列表会被识别 |
 | 直接输入 | 完全不传文件也可以，直接在文本框写或粘贴 |
 
 单文件上限 20MB。
 
-### 4. 播音员
+### 8. 播音员
 
 4 位女声 + 4 位男声，每位都有独立试听（试听不改变当前选中状态），首次生成后缓存在本地，第二次秒开。
 
@@ -132,13 +243,14 @@ python app.py
 
 > **关于播音员替换**：设计文档原定的晓涵（`zh-CN-XiaohanNeural`）、晓秋（`zh-CN-XiaoqiuNeural`）、云泽（`zh-CN-YunzeNeural`）三位已被微软语音服务下线，直接调用会收到 `close code 1007`。项目里换成了当前服务端真实在线的晓北、晓妮、云夏，同时在 `backend/config.py` 的 `RETIRED_VOICE_IDS` 保留了原 ID → 新 ID 的映射；若服务端日后重新上线，把槽位换回原 ID 即可，其余逻辑不用动。
 
-### 5. 合成与交付
+### 9. 合成与交付
 
 - 受控并发（默认 4 路）+ 每段最多 3 次指数退避重试
-- 实时进度（排队 → 清洗 → 合成第 N/M 段 → 拼接 → 完成），可随时取消
+- 每段按自己的 `voice_id` / `rate` / `volume` / `pitch` 独立合成，多角色混读天然支持
+- 实时进度（排队 → 清洗 → 合成第 N/M 段 → 拼接 → 字幕 → 完成），可随时取消
 - 内嵌播放器支持 1x / 1.25x / 1.5x 与进度拖动（后端实现了 HTTP Range 206）
 - 一键下载 MP3，文件名自动过滤非法字符
-- 历史记录抽屉：试听 / 下载 / 载入原文继续编辑 / 删除（删记录同时删音频释放空间），刷新页面保留，默认最多 30 条
+- 历史记录抽屉：试听 / 下载 / 字幕三格式 / ZIP / 载入原文继续编辑 / 删除（删记录同时删音频与字幕），刷新页面保留，默认最多 30 条
 
 ---
 
@@ -146,15 +258,17 @@ python app.py
 
 ```text
 doc2audio-zh-studio/
-├── plan/                          # 详细设计与开发方案
+├── .github/workflows/ci.yml       # GitHub Actions：语法检查 / 四版本矩阵测试 / Windows / 联网冒烟
+├── plan/                          # 详细设计与开发方案（V1 + V2）
 ├── backend/
 │   ├── __init__.py
-│   ├── config.py                  # 播音员、默认停顿、路径与常量
-│   ├── doc_parser.py              # .docx / .doc / .txt / .md 解析
-│   ├── text_processor.py          # 清洗、语义切分、自动/手动停顿编排
-│   ├── tts_engine.py              # edge-tts 并发合成、重试、试听缓存
-│   ├── audio_merger.py            # 静音、修剪、淡入淡出、MP3 导出
-│   ├── task_manager.py            # 任务状态、进度、取消、历史记录
+│   ├── config.py                  # 播音员、停顿、语速/音量/音高/语气预设、路径与常量
+│   ├── doc_parser.py              # .docx / .doc / .pptx / .pdf / .txt / .md 解析
+│   ├── text_processor.py          # 清洗、指令标签解析、语义切分、停顿编排、分章
+│   ├── tts_engine.py              # edge-tts 并发合成、重试、边界事件采集、试听缓存
+│   ├── audio_merger.py            # 静音、修剪、淡入淡出、全局时间轴、MP3 导出
+│   ├── subtitle_generator.py      # 字幕断行、时间分配、.srt/.lrc/.vtt 输出
+│   ├── task_manager.py            # 任务状态、进度、取消、分章、批量队列、历史记录
 │   └── main.py                    # FastAPI 应用与全部路由
 ├── frontend/
 │   ├── index.html
@@ -163,14 +277,20 @@ doc2audio-zh-studio/
 ├── data/                          # 运行时自动创建
 │   ├── previews/                  # 试听缓存
 │   ├── outputs/                   # 成品 MP3
+│   ├── subtitles/                 # 字幕 .srt / .lrc / .vtt
+│   ├── archives/                  # 分章与批量 .zip
 │   ├── tmp/                       # 任务临时分段音频
 │   └── history.json               # 历史记录
 ├── tests/
 │   ├── test_text_processor.py     # 清洗 / 切分 / 停顿编排 / 统计
-│   └── test_pipeline.py           # ffmpeg 绑定 / 拼接 / docx / 真实合成
+│   ├── test_pipeline.py           # ffmpeg 绑定 / 拼接 / docx / 真实合成
+│   └── test_v2_features.py        # 指令标签 / 分章 / 字幕 / PPT / PDF / 批量
 ├── scripts/
-│   └── smoke_http.py              # 对运行中的服务跑一遍全接口冒烟
-├── requirements.txt
+│   ├── ci_check.py                # 不联网、不落盘的环境与接线自检（CI 首步）
+│   └── smoke_http.py              # 对运行中的服务跑一遍全接口冒烟（含 V2 能力）
+├── requirements.txt               # 运行依赖
+├── requirements-dev.txt           # 开发与 CI 额外依赖（pymupdf）
+├── pytest.ini
 ├── app.py                         # 一键启动入口
 └── README.md
 ```
@@ -179,25 +299,58 @@ doc2audio-zh-studio/
 
 ## 四、API 契约
 
+### V1 基础接口
+
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `GET` | `/` | 工作台页面 |
-| `GET` | `/api/health` | 服务状态、ffmpeg 路径与来源、文档解析能力 |
+| `GET` | `/api/health` | 服务状态、ffmpeg 路径与来源、文档解析能力、V2 特性开关 |
 | `GET` | `/api/voices` | 8 位播音员元数据 |
 | `GET` | `/api/voices/{voice_id}/preview` | 试听 MP3（带本地缓存） |
-| `POST` | `/api/parse-file` | 上传 `.doc/.docx/.txt/.md`，返回清洗后文本与结构信息 |
+| `POST` | `/api/parse-file` | 上传文档，返回清洗后文本与结构信息 |
 | `POST` | `/api/clean-text` | 文本智能清洗，返回清洗后文本与变更统计 |
 | `POST` | `/api/mark-pauses` | 返回显式标注 `[停顿 X秒]` 的文本，便于预览微调 |
-| `POST` | `/api/stats` | 文本统计（字数、段数、手动停顿数、预估时长） |
+| `POST` | `/api/stats` | 文本统计（字数、段数、手动停顿数、涉及角色数、章节数、预估时长） |
 | `POST` | `/api/synthesize` | 提交合成任务，返回 `task_id` |
-| `GET` | `/api/tasks/{task_id}` | 查询进度、阶段、错误、结果 |
+| `GET` | `/api/tasks/{task_id}` | 查询进度、阶段、错误、结果（含 `subtitles` / `chapters` / `zip_url`） |
 | `POST` | `/api/tasks/{task_id}/cancel` | 取消任务 |
 | `GET` | `/api/audio/{filename}` | 在线播放（支持 `Range` → 206）或 `?download=1` 下载 |
 | `GET` | `/api/history` | 历史记录列表 |
 | `GET` | `/api/history/{record_id}` | 单条历史详情（含原文） |
-| `DELETE` | `/api/history/{record_id}` | 删除记录及对应 MP3 |
+| `DELETE` | `/api/history/{record_id}` | 删除记录及对应 MP3 / 字幕 / ZIP |
 
-任务状态取值：`queued` / `preparing` / `synthesizing` / `merging` / `done` / `failed` / `cancelled`。
+### V2 新增接口
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| `GET` | `/api/subtitles/{filename}` | 下载或预览 `.srt` / `.lrc` / `.vtt`（UTF-8 + 正确 Content-Type） |
+| `GET` | `/api/archives/{filename}` | 下载分章或批量 `.zip` |
+| `POST` | `/api/batch/upload` | 批量上传多文档，返回每文件 `item_id`、文本摘要、字数、状态 |
+| `POST` | `/api/batch/start` | 启动批量队列（共用参数），返回 `batch_id` |
+| `GET` | `/api/batch/{batch_id}` | 总进度、每文件子状态、单文件下载链接、整批 `zip_url` |
+| `POST` | `/api/batch/{batch_id}/cancel` | 取消未完成批量任务 |
+| `POST` | `/api/batch/{batch_id}/retry/{item_id}` | 重试单个失败文件 |
+
+### 扩展参数
+
+`POST /api/parse-file`（multipart）
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `file` | file | `.docx / .doc / .pptx / .pdf / .txt / .md` |
+| `pptx_mode` | str | `smart`（默认）/ `notes_only` / `slides_and_notes` |
+| `slide_pause_ms` | int | 翻页停顿，0~5000，默认 1500 |
+
+`POST /api/synthesize`（JSON，新增字段全部有默认值，旧调用零改动）
+
+| 字段 | 类型 | 默认 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `text` / `voice_id` / `rate` / `auto_pause` / `pause_preset` / `pause_profile` / `filename` | — | — | V1 原有字段 |
+| `generate_subtitles` | bool | `true` | 是否同步生成字幕三格式 |
+| `split_by_chapter` | bool | `false` | 是否按一级标题拆分多文件并打包 ZIP |
+| `parse_dialogue_prefix` | bool | `false` | 是否识别行首 `晓晓：` / `女：` 角色前缀 |
+
+任务状态取值：`queued` / `preparing` / `synthesizing` / `merging` / `subtitling` / `done` / `failed` / `cancelled`。
 
 ---
 
@@ -205,15 +358,56 @@ doc2audio-zh-studio/
 
 ```bash
 # 单元 + 集成（真实合成用例在无网络时自动跳过，不会报红）
-python -m pytest tests -q
+python -m pytest tests -q          # 240 passed
 
-# 对已启动的服务跑全接口冒烟
-python app.py --no-browser &
-python scripts/smoke_http.py
+# 强制跳过 / 强制运行真实合成用例（CI 与离线环境用）
+DOC2AUDIO_LIVE=0 python -m pytest tests -q    # 233 passed, 7 skipped
+DOC2AUDIO_LIVE=1 python -m pytest tests -q    # 240 passed
+
+# 不联网、不落盘的环境自检（依赖 / ffmpeg / 配置 / 算法 / 接口 / 前端）
+python scripts/ci_check.py         # 11 项全 PASS
+
+# 对已启动的服务跑全接口冒烟（V1 + V2 全部能力）
+python app.py --no-browser
+python scripts/smoke_http.py       # 44 项全 PASS
 ```
+
+覆盖范围：
+
+- `tests/test_text_processor.py` — 清洗、标题/列表识别、停顿标签 33 种写法、超长段切分、停顿编排、统计
+- `tests/test_pipeline.py` — ffmpeg 绑定、`_decode_pcm`、首尾修剪、淡入淡出、拼接顺序、真实 MP3 合成、`[pause]`/`[break]` 端到端
+- `tests/test_v2_features.py` — 角色标签 8 种别名 + 性别快捷 + 恢复默认 + 换人间隙、语速/音量/音高/语气 + 包裹 + 一键重置、对话前缀、六字段 Segment、分章切分、字幕断行与三格式、动态生成 `.pptx` 三模式解析、动态生成 `.pdf` 页眉剔除、批量队列
+- `scripts/ci_check.py` — 不装服务也能跑的 11 项自检：模块导入、`audioop`、内绑 ffmpeg 可执行、播音员配置、配置常量、多角色/语气解析、防断续底线、字幕三格式、文档后缀、HTTP 接口、前端资源体积
 
 `tests/test_text_processor.py` 覆盖文本清洗、标题/列表识别、手动停顿 token、超长段安全切分、停顿编排与统计，并覆盖全部停顿标签语法：无参标签（`[pause]`/`[break]`/`[short pause]`/`[long pause]`/`[silence]`）、带参多格式（`[pause 1.5s]`/`[pause: 2]`/`[pause=500ms]`/`[break time="1.2s"]`/`<break time="800ms"/>`/`[停顿 500毫秒]`）、防误伤（`（暂停营业）`/`[参考附件]`/`[第一章]`/`（休息片刻）`）、清洗规范化、连续标签合并与上限。
 `tests/test_pipeline.py` 覆盖 ffmpeg 绑定、静音修剪、淡入淡出、拼接顺序、`.docx` 解析、`.doc` 后端探测、文件名净化、真实 edge-tts 合成，以及含 `[停顿 2秒]`、`[pause]`+`[break]`、`<break time="1s"/>` 的端到端 MP3 渲染（可解码、时长含停顿、标签不残留）。
+
+### 持续集成
+
+`.github/workflows/ci.yml` 在每次推送与 PR 时跑四组任务：
+
+| 任务 | 触发 | 内容 |
+| :--- | :--- | :--- |
+| `lint` | push / PR / 手动 | `compileall` 全量语法检查、`node --check` 前端 JS、前端资源完整性、仓库卫生（禁提交运行时产物、必须有 `.gitkeep`） |
+| `test` | push / PR / 手动 | Python 3.10 / 3.11 / 3.12 / 3.13 四版本矩阵，Ubuntu，离线模式（`DOC2AUDIO_LIVE=0`）：`ci_check.py` + 全量 pytest |
+| `test-windows` | push / PR / 手动 | Windows + Python 3.13，验证内绑 ffmpeg 的进程调用、路径与中文编码 |
+| `smoke-live` | 仅手动 `workflow_dispatch` | 起真实服务 + 真调微软语音服务，跑 44 项 HTTP 冒烟与真实合成用例（`continue-on-error`，不阻塞主分支） |
+
+本地等价复现：
+
+```bash
+python -m compileall -q backend app.py scripts tests
+node --check frontend/app.js
+DOC2AUDIO_LIVE=0 python scripts/ci_check.py
+DOC2AUDIO_LIVE=0 python -m pytest tests -q
+```
+
+开发与 CI 需要的额外依赖单独放在 `requirements-dev.txt`（`pymupdf` 只用于测试里动态构造 PDF 样例，运行时 PDF 提取走 `pypdf`）：
+
+```bash
+python -m pip install -r requirements-dev.txt
+```
+
 
 ---
 
@@ -253,16 +447,57 @@ pydub 的 `detect_leading_silence()` 只接受 `chunk_size`。早期代码误传
 
 设计文档原定的晓涵、晓秋、云泽实调统一返回 `close code 1007`。项目换成了当前真实在线的晓北、晓妮、云夏，并在 `backend/config.py` 的 `RETIRED_VOICE_IDS` 里保留原 ID → 新 ID 映射，服务端若恢复只需改回槽位。
 
+**9. 指令标签为什么不用圆括号**
+
+`[声音:云健]` 这类标签必须能和正文区分开。圆括号在中文正文里承载了大量普通注释（「（强调）」「（轻声）」「（暂停营业）」），一旦纳入标签语法就会大面积误伤。所以指令标签只认 `[ ]`、`［ ］`、`【 】` 三种方括号，圆括号永远当正文。停顿标签因为语义更明确（必须完全由停顿关键词构成），额外兼容了圆括号。
+
+**10. 为什么放弃 `<mstts:express-as>` 情绪标签**
+
+微软的情绪风格标签在不同音色上支持度不一致，常常静默失效或直接报错，用户完全无法预期。改成「原生参数精准控制 + 语义化语气预设映射」：`[语气:沉稳]` 实际被翻译成 `rate ×0.92 / volume +5% / pitch -3Hz` 三个确定参数，跨音色行为一致，也方便测试断言。
+
+**11. 切换音色为什么必须先冲刷文本**
+
+如果 `[声音:云健]` 出现在一段话中间，直接把整段用新音色合成会导致前半句也用新音色。词法扫描器遇到切换标签时，先把已累积的文本作为一个 speech 块冲刷出去（携带旧上下文），再更新上下文继续累积——这样既保证角色正确，又保证同上下文连续文本仍然可以 ≤600 字整段合成。
+
+**12. 字幕时间轴必须与裁剪后的音频对齐**
+
+字幕时间来自 edge-tts 的原始边界事件，但音频拼接前会裁掉每块首尾的冗余静音。如果直接用原始 offset，字幕会整体提前。做法是 `trim_segment()` 返回被裁掉的头部毫秒数，字幕事件统一 `offset - head_cut` 后再加上全局游标 `cursor_ms`；游标只在真正写入音频后才推进，所以每一块的字幕都落在它在成品 MP3 里的真实位置。
+
+**13. PDF 页眉页脚只扫首行与末行**
+
+初版把每页前两行都当候选，结果 3 页 PDF 里「每页第二个正文行」被误判成重复页眉剔掉了。改成只看 `{lines[0], lines[-1]}` 后准确率明显提升：页眉页脚天然只出现在这两处，正文行不会因为格式整齐而被误杀。
+
+**14. `SynthesisResult` 为什么要伪装成 `Path`**
+
+V2 需要从合成结果里带出边界事件，所以 `synthesize_to_file()` 的返回值从 `Path` 变成了 `SynthesisResult`。这会让 V1 里所有 `dest.exists()`、`dest.stat().st_size`、直接传给 `build_track()` 的代码全部崩掉。解决办法是给 `SynthesisResult` 实现 `__fspath__ / __str__ / exists() / stat() / name / stem / suffix`，鸭子类型层面完全等价于 `Path`，V1 的 158 个测试一行不改继续通过。
+
+**15. 用 `asyncio.wait_for` 而不是 `asyncio.timeout`**
+
+`asyncio.timeout` 是 Python 3.11 才有的上下文管理器。项目要支持到 3.10，`check_service()` 里的服务探测于是包了一层 `_probe_audio()` 协程，再用 `asyncio.wait_for(_probe_audio(), timeout=...)` 施加超时——语义一致，3.10 也能跑。这条约束由 CI 的四版本矩阵守着。
+
+**16. `audioop-lts` 为什么要带环境标记**
+
+`audioop-lts` 全部版本都是 `requires_python >=3.13`，只发 cp313/cp314 轮子。直接无条件写进 `requirements.txt`，Python 3.10/3.11/3.12 上会 `pip install` 直接失败——因为那三个版本的标准库自带 `audioop`，根本不需要这个包。所以写成 `audioop-lts>=0.2.1; python_version >= "3.13"`，让 pip 自己按版本挑。
+
+**17. 离线 CI 靠 `DOC2AUDIO_LIVE` 秒级判定**
+
+真实合成用例原本靠一次 10 秒超时的网络探测决定是否跳过，在无网 CI 上会白白等满 10 秒（× 四个 Python 版本）。现在 `_has_network()` 先读 `DOC2AUDIO_LIVE`：`0`/`off`/`false` 直接跳过、`1`/`on`/`true` 直接运行，只有变量为空时才真的去探测。CI 的 `test` 与 `test-windows` 任务固定传 `0`，手动触发的 `smoke-live` 任务传 `1`，本地不设变量时行为与以前完全一致。
+
 ---
 
 ## 七、已知约束
 
 - **需要联网**：edge-tts 调用微软在线语音服务，断网时合成会失败并给出中文提示。
 - **`.doc` 依赖外部转换器**：本机没装 Word / LibreOffice 时无法解析旧版二进制格式，会提示另存为 `.docx`（Windows 上装了 Word 会优先用 pywin32 静默转换）。
+- **扫描版 PDF 无法提取**：`.pdf` 走的是 pypdf 文本层，纯图片扫描件会返回 400 并提示先做 OCR。
 - **试听与合成共用同一套播音员**：服务端下线的音色无论如何都发不出声，所以项目只列当前真实可用的 8 位。
+- **字幕时间戳精度受服务端影响**：边界事件正常时约 ±50ms；服务端不返回边界事件时降级为按字符比例分配，长句会有轻微漂移。
+- **批量队列是内存态**：进程重启后未完成的批次与暂存上传文件会丢失，需要重新上传。
 - **历史记录不跨机器同步**：全部存在本地 `data/history.json`，删掉 `data/` 即清空。
-- **单文件上限 20MB**：超过会返回中文提示。
+- **单文件上限 20MB、单批最多 30 个文件**：超过会返回中文提示。
 - **不提供账号体系**：默认只监听 `127.0.0.1`，设计定位是本机单人使用的工作台。
+- **`.doc` 解析在 CI 上测的是「探测形状」而非「真转换」**：GitHub Actions 的 runner 没装 Word / LibreOffice，`detect_doc_backend()` 会如实报告 `available: false`；真转换只在装了转换器的机器上验证。
+- **联网冒烟不阻塞主分支**：微软语音服务会限流与抖动，`smoke-live` 任务因此只在手动触发时运行且带 `continue-on-error`，红不红看日志判断。
 
 ---
 
