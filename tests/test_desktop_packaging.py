@@ -174,7 +174,11 @@ class TestNoWindow:
         assert dest.stat().st_size > 500
 
     def test_doc_parser_reuses_no_window_kwargs(self, monkeypatch):
-        """doc_parser 调 LibreOffice 时必须复用 audio_merger 的 no_window_kwargs。"""
+        """doc_parser 调 LibreOffice 时必须复用 audio_merger 的 no_window_kwargs。
+
+        Windows 上要带上 creationflags=CREATE_NO_WINDOW 以免闪黑框；
+        其他平台 no_window_kwargs() 返回空字典，此时不应注入任何 creationflags。
+        """
         captured: dict = {}
 
         def fake_soffice():
@@ -188,9 +192,10 @@ class TestNoWindow:
         monkeypatch.setattr(doc_parser.subprocess, "run", fake_run)
         result = doc_parser._convert_doc_with_soffice(Path("nope.doc"), Path("."))
         assert result is None
-        assert "creationflags" in captured
         if os.name == "nt":
-            assert captured["creationflags"] == audio_merger.CREATE_NO_WINDOW
+            assert captured.get("creationflags") == audio_merger.CREATE_NO_WINDOW
+        else:
+            assert "creationflags" not in captured
 
 
 # ============================================================
@@ -228,7 +233,10 @@ class TestDesktopApi:
     def test_info_contains_doc_state(self, client):
         data = client.get("/api/desktop/info").json()
         assert isinstance(data["doc_supported"], bool)
-        assert isinstance(data["doc_engine"], str)
+        # 在没有 Word / LibreOffice 的机器（含 CI runner）上 engine 为 None，
+        # 因此这里只校验「字段存在且是可选的字符串」，不强制一定是 str。
+        assert "doc_engine" in data
+        assert data["doc_engine"] is None or isinstance(data["doc_engine"], str)
 
     def test_open_folder_rejects_unknown_target(self, client):
         res = client.post("/api/desktop/open-folder", json={"target": "../.."})
