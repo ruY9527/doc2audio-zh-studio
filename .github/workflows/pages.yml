@@ -1,0 +1,140 @@
+name: Deploy Docs to GitHub Pages
+
+# ============================================================================
+# 可选方案：用 GitHub Actions 发布 docs/ 静态站点。
+#
+# 与「Settings → Pages → Deploy from a branch → main /docs」二选一即可，
+# 不要同时开启（两条链路会互相覆盖）。
+#
+# 使用前提：仓库 Settings → Pages → Source 选择 "GitHub Actions"。
+# ============================================================================
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+# GITHUB_TOKEN 的最小权限：读仓库 + 写 Pages + 申请 id-token
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同一时间只跑一个发布任务；不取消进行中的任务，避免部署产物被打断
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------
+  # 构建前自检：static 站点没有编译环节，但要防止「资源漏提交」上线。
+  # ---------------------------------------------------------------------
+  verify:
+    name: 自检 docs 静态资源
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 必需文件存在且非空
+        run: |
+          set -e
+          for f in docs/index.html docs/styles.css docs/app.js \
+                   docs/data/site-config.js docs/data/releases.js \
+                   docs/data/roadmap.js docs/data/voices.js \
+                   docs/assets/logo.png; do
+            test -s "$f" || { echo "::error::缺少或为空：$f"; exit 1; }
+            echo "OK  $f"
+          done
+
+      - name: 8 位播音员试听音频齐全
+        run: |
+          set -e
+          for v in zh-CN-XiaoxiaoNeural zh-CN-XiaoyiNeural zh-CN-XiaobeiNeural \
+                   zh-CN-XiaoniNeural zh-CN-YunjianNeural zh-CN-YunxiNeural \
+                   zh-CN-YunyangNeural zh-CN-YunxiaNeural; do
+            f="docs/assets/audio/$v.mp3"
+            test -s "$f" || { echo "::error::缺少或为空：$f"; exit 1; }
+            echo "OK  $f ($(wc -c < "$f") bytes)"
+          done
+
+      - name: JS 语法检查
+        run: |
+          set -e
+          for f in docs/app.js docs/data/site-config.js docs/data/releases.js \
+                   docs/data/roadmap.js docs/data/voices.js; do
+            node --check "$f"
+            echo "OK  $f"
+          done
+
+      - name: 禁止绝对路径资源引用
+        run: |
+          set -e
+          # 站点要能在 https://<user>.github.io/<repo>/ 子路径下工作，
+          # 因此 href/src 不允许以单个 / 开头。
+          if grep -nE '(href|src)="/[^/]' docs/index.html; then
+            echo "::error::docs/index.html 里存在绝对路径引用，子路径部署会 404"
+            exit 1
+          fi
+          echo "OK  所有资源引用均为相对路径"
+
+      - name: 数据文件可被 evaluate
+        run: |
+          node -e '
+            const fs = require("fs");
+            const load = (p) => {
+              const src = fs.readFileSync(p, "utf8");
+              const window = {};
+              new Function("window", src)(window);
+              return window;
+            };
+            const cfg = load("docs/data/site-config.js").SITE_CONFIG;
+            const rel = load("docs/data/releases.js").RELEASES;
+            const road = load("docs/data/roadmap.js").ROADMAP;
+            const voi = load("docs/data/voices.js").VOICES;
+            if (!cfg || !cfg.githubRepo) throw new Error("site-config.js 缺少 githubRepo");
+            if (!Array.isArray(rel) || rel.length === 0) throw new Error("releases.js 至少需要一条版本记录");
+            if (!road || !Array.isArray(road.columns) || road.columns.length !== 3) throw new Error("roadmap.js 必须是三列");
+            if (!Array.isArray(voi) || voi.length !== 8) throw new Error("voices.js 必须是 8 位播音员");
+            console.log("最新版本: v" + rel[0].version);
+            console.log("版本条数: " + rel.length);
+            console.log("路线图列: " + road.columns.map((c) => c.id).join(", "));
+            console.log("播音员数: " + voi.length);
+          '
+
+  # ---------------------------------------------------------------------
+  # 打包上传 docs/ 作为 Pages 产物
+  # ---------------------------------------------------------------------
+  build:
+    name: 打包 docs 产物
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/configure-pages@v5
+
+      - name: 上传静态站点
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  # ---------------------------------------------------------------------
+  # 发布
+  # ---------------------------------------------------------------------
+  deploy:
+    name: 部署到 GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

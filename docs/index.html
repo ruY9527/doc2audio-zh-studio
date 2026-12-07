@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>中文语音工坊 · Doc2Audio — 把中文文档变成播音级音频</title>
+<meta name="description" content="专为中文打造的开源文档转语音工作台：Word / PPT / PDF 与文本输入，8 位男女神经播音员、多角色混读、精准停顿、同步字幕导出，Windows 双击即用，无需独立显卡。" />
+<meta name="theme-color" content="#4F46E5" />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="中文语音工坊 · Doc2Audio" />
+<meta property="og:description" content="把中文文档，变成一气呵成的播音级音频。开源免费，Windows 免安装绿色版。" />
+<link rel="icon" href="./assets/logo.png" />
+<link rel="apple-touch-icon" href="./assets/logo.png" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+<!-- ===================== 1. 粘性磨砂导航栏 ===================== -->
+<header class="nav" id="nav">
+  <div class="nav__inner">
+    <a class="nav__brand" href="#top" aria-label="回到顶部">
+      <img class="nav__logo" src="./assets/logo.png" alt="中文语音工坊图标" width="32" height="32" />
+      <span class="nav__name" data-cfg="brand.name">中文语音工坊</span>
+      <span class="nav__badge" id="navVersion" title="查看最新版本更新日志">v2.0.0</span>
+    </a>
+
+    <nav class="nav__links" id="navLinks" aria-label="主导航"></nav>
+
+    <div class="nav__actions">
+      <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深浅色主题" title="切换深浅色主题">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.2M12 19.4v2.2M2.4 12h2.2M19.4 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.2A8.2 8.2 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2Z"/></svg>
+      </button>
+      <a class="icon-btn" id="navGithub" href="#" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="GitHub 仓库">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.8a10.2 10.2 0 0 0-3.2 19.9c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.3-3.4-1.3-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.6.4-1.1.7-1.3-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.3 9.3 0 0 1 4.9 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/></svg>
+      </a>
+      <a class="btn btn--primary btn--sm" href="#download" id="navDownload">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 17.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"/></svg>
+        <span>免费下载</span>
+      </a>
+      <button class="icon-btn nav__burger" id="navBurger" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="mobileDrawer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- 移动端抽屉 -->
+<div class="drawer" id="mobileDrawer" aria-hidden="true">
+  <div class="drawer__scrim" data-drawer-close></div>
+  <div class="drawer__panel" role="dialog" aria-modal="true" aria-label="站点导航">
+    <div class="drawer__head">
+      <span class="drawer__title">导航</span>
+      <button class="icon-btn" type="button" data-drawer-close aria-label="关闭菜单">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <nav class="drawer__links" id="drawerLinks" aria-label="移动端导航"></nav>
+    <a class="btn btn--primary btn--block" href="#download" data-drawer-close>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 17.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"/></svg>
+      <span>下载最新版</span>
+    </a>
+  </div>
+</div>
+
+<main id="top">
+
+  <!-- ===================== 2. Hero ===================== -->
+  <section class="hero">
+    <div class="hero__bg" aria-hidden="true">
+      <div class="aurora aurora--1"></div>
+      <div class="aurora aurora--2"></div>
+      <div class="aurora aurora--3"></div>
+      <div class="grid-fade"></div>
+    </div>
+
+    <div class="wrap hero__inner">
+      <a class="announce" href="#versions" data-version-href>
+        <span class="announce__dot" aria-hidden="true"></span>
+        <span class="announce__text" id="announceText">v2.0.0 桌面版发布 · 支持多角色混读、精准字幕与 PPT/PDF 导入</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13m0 0-5-5m5 5-5 5"/></svg>
+      </a>
+
+      <h1 class="hero__title">
+        <span class="hero__title-lead" data-cfg="hero.titleLead">把中文文档，变成</span>
+        <span class="hero__title-accent" data-cfg="hero.titleAccent">一气呵成的播音级音频</span>
+      </h1>
+
+      <p class="hero__sub" data-cfg="hero.subtitle"></p>
+
+      <div class="hero__cta">
+        <a class="btn btn--primary btn--lg" href="#download" id="heroDownload">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 17.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"/></svg>
+          <span>下载 Windows 绿色版</span>
+          <span class="btn__ver" id="heroVer">v2.0.0</span>
+        </a>
+        <a class="btn btn--outline btn--lg" href="#voices">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.5 5.6a1 1 0 0 1 1.5-.87l8 6.4a1 1 0 0 1 0 1.74l-8 6.4a1 1 0 0 1-1.5-.87Z"/></svg>
+          <span>在线试听播音员</span>
+        </a>
+        <a class="link-arrow" id="heroRepo" href="#" target="_blank" rel="noopener">GitHub 源码
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+        </a>
+      </div>
+
+      <ul class="trustbar" id="trustbar" aria-label="核心优势"></ul>
+
+      <!-- 交互式软件窗口预览 -->
+      <div class="mock" id="mock">
+        <div class="mock__glow" aria-hidden="true"></div>
+        <div class="mock__window">
+          <div class="mock__titlebar">
+            <div class="mock__dots" aria-hidden="true"><i class="dot dot--r"></i><i class="dot dot--y"></i><i class="dot dot--g"></i></div>
+            <div class="mock__title">中文语音工坊 · Doc2Audio</div>
+            <div class="mock__winbtns" aria-hidden="true">
+              <span>—</span><span>▢</span><span>✕</span>
+            </div>
+          </div>
+
+          <div class="mock__tabs" role="tablist" aria-label="软件场景演示">
+            <button class="mock__tab is-active" role="tab" aria-selected="true" data-scene="single" id="sceneTab-single" aria-controls="scene-single" type="button">
+              <span class="mock__tab-i">1</span>单篇精调
+            </button>
+            <button class="mock__tab" role="tab" aria-selected="false" data-scene="multi" id="sceneTab-multi" aria-controls="scene-multi" type="button">
+              <span class="mock__tab-i">2</span>多角色混读
+            </button>
+            <button class="mock__tab" role="tab" aria-selected="false" data-scene="sub" id="sceneTab-sub" aria-controls="scene-sub" type="button">
+              <span class="mock__tab-i">3</span>精准字幕 &amp; 批量
+            </button>
+          </div>
+
+          <!-- 场景 1：单篇精调 -->
+          <div class="mock__body scene is-active" id="scene-single" role="tabpanel" aria-labelledby="sceneTab-single">
+            <aside class="mock__side" aria-hidden="true">
+              <div class="mock__side-title">文档</div>
+              <div class="mock__file is-on"><span class="mock__file-ico">W</span>产品说明_v3.docx</div>
+              <div class="mock__file"><span class="mock__file-ico">P</span>季度汇报.pdf</div>
+              <div class="mock__side-title">语音</div>
+              <div class="mock__pill-row"><span class="chip chip--violet">晓晓</span><span class="chip">云健</span></div>
+              <div class="mock__side-title">停顿预设</div>
+              <div class="mock__pill-row"><span class="chip">紧凑</span><span class="chip chip--on">标准</span><span class="chip">舒缓</span></div>
+            </aside>
+            <div class="mock__main">
+              <div class="mock__toolbar">
+                <span class="mock__crumb">单篇精调 · 自然段整段合成</span>
+                <span class="mock__count">386 字 · 预计 1 分 42 秒</span>
+              </div>
+              <div class="mock__editor">
+                <p>各位好，这里是中文语音工坊的试听示例。<span class="tag tag--blue">[停顿 1秒]</span>晴天午后，风从窗边掠过，书页轻轻翻动，我们慢慢读一段文字。</p>
+                <p>整段文字会一次性送进合成器，<span class="tag tag--blue">[pause]</span>不会在逗号处被切开导致的语调断层，听感是一口气读完的。</p>
+                <p class="mock__cursor-line">需要更长的呼吸就写<span class="tag tag--blue">[break=1.5s]</span>，也可以直接用<span class="tag tag--blue">&lt;break time="800ms"/&gt;</span><span class="mock__caret" aria-hidden="true"></span></p>
+              </div>
+              <div class="mock__player">
+                <button class="mock__play" type="button" aria-label="播放示例（非真实音频）">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.5 5.6a1 1 0 0 1 1.5-.87l8 6.4a1 1 0 0 1 0 1.74l-8 6.4a1 1 0 0 1-1.5-.87Z"/></svg>
+                </button>
+                <div class="mock__wave" aria-hidden="true">
+                  <i style="--h:.35"></i><i style="--h:.7"></i><i style="--h:.45"></i><i style="--h:.9"></i><i style="--h:.55"></i><i style="--h:.8"></i><i style="--h:.3"></i><i style="--h:.65"></i><i style="--h:.95"></i><i style="--h:.4"></i><i style="--h:.75"></i><i style="--h:.5"></i><i style="--h:.85"></i><i style="--h:.35"></i><i style="--h:.6"></i><i style="--h:.9"></i><i style="--h:.45"></i><i style="--h:.7"></i>
+                </div>
+                <span class="mock__time">00:12 / 01:42</span>
+                <span class="chip chip--green">MP3 · 128k</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 2：多角色混读 -->
+          <div class="mock__body scene" id="scene-multi" role="tabpanel" aria-labelledby="sceneTab-multi" hidden>
+            <aside class="mock__side" aria-hidden="true">
+              <div class="mock__side-title">角色</div>
+              <div class="mock__role"><span class="mock__avatar mock__avatar--m">云</span><div><b>云健</b><small>开场 / 旁白</small></div></div>
+              <div class="mock__role"><span class="mock__avatar mock__avatar--f">晓</span><div><b>晓晓</b><small>讲解 / 主述</small></div></div>
+              <div class="mock__side-title">语气</div>
+              <div class="mock__pill-row"><span class="chip chip--violet">沉稳</span><span class="chip">热情</span><span class="chip">温柔</span></div>
+            </aside>
+            <div class="mock__main">
+              <div class="mock__toolbar">
+                <span class="mock__crumb">多角色混读 · 切换处自动留 300ms</span>
+                <span class="mock__count">2 位播音员</span>
+              </div>
+              <div class="mock__editor mock__editor--script">
+                <p><span class="tag tag--violet">[声音:云健]</span>欢迎收听本期节目。今天我们聊一个很小、但很要命的问题——<span class="tag tag--amber">[语气:沉稳]</span>为什么中文一被转成语音，就容易断断续续。</p>
+                <p><span class="tag tag--violet">[声音:晓晓]</span>原因其实不复杂：多数工具用的是为英文设计的断句规则。</p>
+                <p><span class="tag tag--amber">[强调]</span>中文是按自然段呼吸的，不是按逗号。<span class="tag tag--amber">[/强调]</span></p>
+              </div>
+              <div class="mock__player">
+                <button class="mock__play" type="button" aria-label="播放示例（非真实音频）">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.5 5.6a1 1 0 0 1 1.5-.87l8 6.4a1 1 0 0 1 0 1.74l-8 6.4a1 1 0 0 1-1.5-.87Z"/></svg>
+                </button>
+                <div class="mock__wave mock__wave--alt" aria-hidden="true">
+                  <i style="--h:.5"></i><i style="--h:.85"></i><i style="--h:.4"></i><i style="--h:.7"></i><i style="--h:.95"></i><i style="--h:.35"></i><i style="--h:.6"></i><i style="--h:.9"></i><i style="--h:.45"></i><i style="--h:.75"></i><i style="--h:.3"></i><i style="--h:.65"></i><i style="--h:.88"></i><i style="--h:.5"></i><i style="--h:.72"></i><i style="--h:.4"></i>
+                </div>
+                <span class="mock__time">00:05 / 00:58</span>
+                <span class="chip chip--violet">双人播客</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景 3：精准字幕 & 批量 -->
+          <div class="mock__body scene" id="scene-sub" role="tabpanel" aria-labelledby="sceneTab-sub" hidden>
+            <aside class="mock__side" aria-hidden="true">
+              <div class="mock__side-title">字幕格式</div>
+              <div class="mock__pill-row"><span class="chip chip--on">.srt</span><span class="chip chip--on">.lrc</span><span class="chip chip--on">.vtt</span></div>
+              <div class="mock__side-title">批量队列</div>
+              <div class="mock__file is-on"><span class="mock__file-ico">1</span>第一章.docx</div>
+              <div class="mock__file"><span class="mock__file-ico">2</span>第二章.docx</div>
+              <div class="mock__file"><span class="mock__file-ico">3</span>第三章.docx</div>
+            </aside>
+            <div class="mock__main">
+              <div class="mock__toolbar">
+                <span class="mock__crumb">精准字幕 · 与 MP3 逐句对齐</span>
+                <span class="mock__count">已生成 18 条</span>
+              </div>
+              <div class="mock__srt">
+                <div class="mock__srt-row"><span class="mock__srt-no">1</span><span class="mock__srt-time">00:00:00,120 → 00:00:04,860</span><span class="mock__srt-text">各位好，这里是中文语音工坊的试听示例。</span></div>
+                <div class="mock__srt-row"><span class="mock__srt-no">2</span><span class="mock__srt-time">00:00:05,160 → 00:00:08,440</span><span class="mock__srt-text">晴天午后，风从窗边掠过。</span></div>
+                <div class="mock__srt-row"><span class="mock__srt-no">3</span><span class="mock__srt-time">00:00:08,740 → 00:00:12,020</span><span class="mock__srt-text">书页轻轻翻动，我们慢慢读一段文字。</span></div>
+              </div>
+              <div class="mock__player">
+                <span class="chip chip--green">批量转换 3 / 3</span>
+                <div class="mock__progress" aria-hidden="true"><i></i></div>
+                <span class="mock__time">一键打包 · 成品.zip</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 3. 痛点对比 ===================== -->
+  <section class="section section--soft" id="why">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <span class="eyebrow">为什么需要它</span>
+        <h2 class="sec-title">市面上的工具，大多在用英文的规则念中文</h2>
+        <p class="sec-sub">断句、停顿、音色选择，三件事只要有一件没为中文重做，成品就没法直接交付。</p>
+      </header>
+      <div class="compare">
+        <article class="compare__card compare__card--before reveal">
+          <div class="compare__head">
+            <span class="compare__mark">✕</span>
+            <div>
+              <h3 id="cmpBeforeTitle">传统通用 TTS 工具</h3>
+              <p id="cmpBeforeSub">拿英文的规则处理中文</p>
+            </div>
+          </div>
+          <ul class="compare__list" id="cmpBeforeList"></ul>
+        </article>
+        <div class="compare__vs" aria-hidden="true"><span>VS</span></div>
+        <article class="compare__card compare__card--after reveal">
+          <div class="compare__head">
+            <span class="compare__mark">✓</span>
+            <div>
+              <h3 id="cmpAfterTitle">中文语音工坊</h3>
+              <p id="cmpAfterSub">从中文的呼吸节奏出发重新设计</p>
+            </div>
+          </div>
+          <ul class="compare__list" id="cmpAfterList"></ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 4. 六大核心特性 ===================== -->
+  <section class="section" id="features">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <span class="eyebrow">核心特性</span>
+        <h2 class="sec-title">六件事做到位，才敢叫「播音级」</h2>
+        <p class="sec-sub">不是把接口包一层壳，而是围绕中文听感重做了切分、停顿、角色与交付链路。</p>
+      </header>
+      <div class="bento" id="bento"></div>
+    </div>
+  </section>
+
+  <!-- ===================== 5. 播音员试听 ===================== -->
+  <section class="section section--soft" id="voices">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <span class="eyebrow">在线试听</span>
+        <h2 class="sec-title">先听，再决定用谁</h2>
+        <p class="sec-sub">8 位神经播音员，全部是真实生成的中文样音——点开就能听到最终成品的音质。</p>
+      </header>
+
+      <div class="voices__bar reveal">
+        <div class="seg" role="tablist" aria-label="按性别筛选">
+          <button class="seg__btn is-active" role="tab" aria-selected="true" data-gender="all" type="button">全部 <span class="seg__n" data-count="all">8</span></button>
+          <button class="seg__btn" role="tab" aria-selected="false" data-gender="female" type="button">女声 <span class="seg__n" data-count="female">4</span></button>
+          <button class="seg__btn" role="tab" aria-selected="false" data-gender="male" type="button">男声 <span class="seg__n" data-count="male">4</span></button>
+        </div>
+        <p class="voices__hint">同一时间只播放一条，切换会自动暂停上一条</p>
+      </div>
+
+      <div class="voice-grid" id="voiceGrid"></div>
+    </div>
+  </section>
+
+  <!-- ===================== 6. 版本迭代中心 ===================== -->
+  <section class="section" id="versions">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <span class="eyebrow">版本迭代</span>
+        <h2 class="sec-title">每一次改动，都写在这里</h2>
+        <p class="sec-sub">更新日志与路线图都是数据驱动的，发布新版本只需在 <code>releases.js</code> 顶部加一条。</p>
+      </header>
+
+      <div class="panel-tabs reveal" role="tablist" aria-label="版本信息">
+        <button class="panel-tab is-active" role="tab" aria-selected="true" data-panel="changelog" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v5l3.2 2M4.6 12a7.4 7.4 0 1 0 2.2-5.2M4.6 4v4h4"/></svg>
+          更新日志
+          <span class="panel-tab__n" id="changelogCount">3</span>
+        </button>
+        <button class="panel-tab" role="tab" aria-selected="false" data-panel="roadmap" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8"/></svg>
+          路线图
+        </button>
+      </div>
+
+      <!-- Tab A：Changelog -->
+      <div class="panel is-active" id="panel-changelog" role="tabpanel">
+        <div class="filterbar reveal">
+          <div class="chips" id="releaseFilters" role="group" aria-label="按类型筛选"></div>
+          <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.4"/><path d="m16 16 4.2 4.2"/></svg>
+            <input type="search" id="releaseSearch" placeholder="搜索版本号 / 关键词，如 字幕、PDF、停顿" autocomplete="off" />
+            <button class="search__clear" id="releaseSearchClear" type="button" aria-label="清空搜索" hidden>✕</button>
+          </label>
+        </div>
+        <div class="timeline" id="timeline"></div>
+        <p class="empty" id="timelineEmpty" hidden>没有匹配的条目，换个关键词试试。</p>
+      </div>
+
+      <!-- Tab B：Roadmap -->
+      <div class="panel" id="panel-roadmap" role="tabpanel" hidden>
+        <div class="board" id="roadmapBoard"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 7. 下载中心 ===================== -->
+  <section class="section section--soft" id="download">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <span class="eyebrow">下载</span>
+        <h2 class="sec-title">选一种方式，两分钟内听到第一段音频</h2>
+        <p class="sec-sub">当前最新版本 <b id="downloadVer" class="mono">v2.0.0</b> · 全部构建都由 GitHub Actions 自动产出</p>
+      </header>
+
+      <div class="dl-grid" id="dlGrid"></div>
+
+      <div class="steps reveal">
+        <div class="steps__line" aria-hidden="true"></div>
+        <div class="steps__grid" id="stepsGrid"></div>
+      </div>
+      <p class="dl-note" id="dlNote"></p>
+    </div>
+  </section>
+
+  <!-- ===================== 8. FAQ ===================== -->
+  <section class="section" id="faq">
+    <div class="wrap">
+      <header class="sec-head reveal">
+        <span class="eyebrow">常见问题</span>
+        <h2 class="sec-title">你可能想问的几件事</h2>
+        <p class="sec-sub">没找到答案？去仓库的 Issues 提一条，通常当天就有回复。</p>
+      </header>
+      <div class="faq" id="faqList"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ===================== 页脚 ===================== -->
+<footer class="footer">
+  <div class="wrap footer__inner">
+    <div class="footer__brand">
+      <a class="footer__logo-row" href="#top">
+        <img src="./assets/logo.png" alt="" width="28" height="28" />
+        <span>中文语音工坊</span>
+      </a>
+      <p class="footer__blurb" id="footerBlurb"></p>
+      <div class="footer__meta">
+        <span class="pill pill--soft" id="footerVersion">v2.0.0</span>
+        <span class="pill pill--soft" id="footerLicense">MIT License</span>
+        <span class="pill pill--soft">Windows 10 / 11</span>
+      </div>
+    </div>
+    <div class="footer__cols" id="footerCols"></div>
+  </div>
+  <div class="wrap footer__bottom">
+    <span>© <span id="year">2026</span> 中文语音工坊 · Doc2Audio ZH Studio</span>
+    <span class="footer__made">用原生 HTML / CSS / JS 手写，零构建部署于 GitHub Pages</span>
+  </div>
+</footer>
+
+<!-- Toast -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- 回到顶部 -->
+<button class="to-top" id="toTop" type="button" aria-label="回到顶部" title="回到顶部">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6m0 0-6 6m6-6 6 6"/></svg>
+</button>
+
+<!-- ============ 数据层（纯 JS，file:// 直开也不会有 CORS 问题） ============ -->
+<script src="./data/site-config.js"></script>
+<script src="./data/releases.js"></script>
+<script src="./data/roadmap.js"></script>
+<script src="./data/voices.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
