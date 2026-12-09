@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import config, subtitle_generator
-from .audio_merger import build_track, duration_ms, export_mp3
+from .audio_merger import build_track, duration_ms, export_audio, mix_with_bgm
+from .bgm import bgm_manager
+from .pronunciation import apply_to_segments, pronunciation_manager
 from .text_processor import (
     Segment,
     build_segments,
@@ -128,6 +130,13 @@ def _history_write(records: List[Dict[str, Any]]) -> None:
 def load_history() -> List[Dict[str, Any]]:
     with _history_lock:
         records = _history_read()
+    for rec in records:
+        # V2.1：旧记录缺字段时自动给默认值，100% 向后兼容 V1.0 / V2.0
+        rec.setdefault("use_pronunciation_dict", False)
+        rec.setdefault("export_format", config.DEFAULT_EXPORT_FORMAT)
+        rec.setdefault("mp3_bitrate", "128k")
+        rec.setdefault("loudnorm", False)
+        rec.setdefault("bgm", {})
     records.sort(key=lambda r: r.get("created_at", 0), reverse=True)
     return records
 
@@ -226,6 +235,11 @@ async def render_document(
     cancel_check: Optional[Callable[[], bool]] = None,
     progress_base: int = 0,
     progress_span: int = 100,
+    use_pronunciation_dict: bool = False,
+    export_format: str = config.DEFAULT_EXPORT_FORMAT,
+    mp3_bitrate: str = "128k",
+    loudnorm: bool = False,
+    bgm: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """把一份文档渲染成 MP3（可含字幕、可分章），返回 ``(record, 语音块数)``。
 
@@ -279,6 +293,11 @@ async def render_document(
                 cancel_check=cancel_check,
                 progress_base=base,
                 progress_span=chapter_span,
+                use_pronunciation_dict=use_pronunciation_dict,
+                export_format=export_format,
+                mp3_bitrate=mp3_bitrate,
+                loudnorm=loudnorm,
+                bgm=bgm,
             )
             total_segments += child["segment_count"]
             chapter_results.append(
@@ -330,6 +349,11 @@ async def render_document(
             split_by_chapter=True,
             parse_dialogue_prefix=parse_dialogue_prefix,
             title_override=Path(primary["filename"]).stem,
+            use_pronunciation_dict=use_pronunciation_dict,
+            export_format=export_format,
+            mp3_bitrate=mp3_bitrate,
+            loudnorm=loudnorm,
+            bgm=bgm,
         )
         add_history(record)
         report(100, "合成完成")
@@ -354,6 +378,11 @@ async def render_document(
         cancel_check=cancel_check,
         progress_base=4,
         progress_span=92,
+        use_pronunciation_dict=use_pronunciation_dict,
+        export_format=export_format,
+        mp3_bitrate=mp3_bitrate,
+        loudnorm=loudnorm,
+        bgm=bgm,
     )
     total_segments = result["segment_count"]
     record = _build_record(
@@ -375,6 +404,11 @@ async def render_document(
         split_by_chapter=False,
         parse_dialogue_prefix=parse_dialogue_prefix,
         title_override=Path(result["audio_filename"]).stem,
+        use_pronunciation_dict=use_pronunciation_dict,
+        export_format=export_format,
+        mp3_bitrate=mp3_bitrate,
+        loudnorm=loudnorm,
+        bgm=bgm,
     )
     add_history(record)
     report(100, "合成完成")
@@ -398,8 +432,13 @@ async def render_single_track(
     cancel_check: Optional[Callable[[], bool]],
     progress_base: int,
     progress_span: int,
+    use_pronunciation_dict: bool = False,
+    export_format: str = config.DEFAULT_EXPORT_FORMAT,
+    mp3_bitrate: str = "128k",
+    loudnorm: bool = False,
+    bgm: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """渲染一条音轨（单章或单文件）：合成 → 拼接 → 导出 → 字幕。"""
+    """渲染一条音轨（单章或单文件）：合成 → 拼接 → BGM 后期 → 导出 → 字幕。"""
 
     def report(inner_pct: int, label: str, done: int = 0, total: int = 0) -> None:
         if on_progress is None:
@@ -419,6 +458,8 @@ async def render_single_track(
         chapter_index=chapter_index,
         chapter_title=chapter_title,
     )
+    if use_pronunciation_dict:
+        apply_to_segments(segments, pronunciation_manager.enabled())
     merged = merge_segments_for_synthesis(segments)
     speech_segments = [(i, s) for i, s in enumerate(merged) if s.type == "speech"]
     if not speech_segments:
@@ -429,7 +470,7 @@ async def render_single_track(
         jobs.append(
             SegmentJob(
                 idx=job_index,
-                text=seg.text,
+                text=seg.tts_text or seg.text,  # 音字分离：只把读音文本喂给 edge-tts
                 voice_id=seg.voice_id or voice_id,
                 rate=seg.rate or rate,
                 volume=seg.volume,
@@ -473,13 +514,44 @@ async def render_single_track(
         lambda: build_track(merged, audio_paths, collect_timing=generate_subtitles),
     )
 
-    total_ms = duration_ms(audio)
-    if total_ms <= 0:
+    voice_total_ms = duration_ms(audio)
+    if voice_total_ms <= 0:
         raise ValueError("合成结果为空音频，请缩短文本或更换播音员后重试。")
 
-    audio_filename = _unique_output_name(f"{stem}.mp3")
+    # --- BGM 后期：循环 + 淡入淡出 + 闪避 + 响度标准化 ----------------------
+    bgm_cfg = config.normalize_bgm_config(bgm)
+    bgm_cfg["loudnorm"] = bool(bgm_cfg["loudnorm"] or loudnorm)
+    intro_ms = 0
+    final_audio = audio
+    if bgm_cfg["enabled"] and bgm_cfg["bgm_id"]:
+        bgm_path = bgm_manager.audio_path(bgm_cfg["bgm_id"])
+        if bgm_path is None:
+            raise ValueError("所选背景音乐已不存在，请重新选择。")
+        report(90, "正在铺底背景音乐并做响度均衡…")
+        final_audio = await loop.run_in_executor(
+            None,
+            lambda: mix_with_bgm(
+                audio,
+                bgm_path,
+                volume=bgm_cfg["volume"],
+                intro_ms=bgm_cfg["intro_ms"],
+                outro_ms=bgm_cfg["outro_ms"],
+                ducking=bgm_cfg["ducking"],
+                loudnorm=bgm_cfg["loudnorm"],
+                work_dir=work_dir,
+            ),
+        )
+        intro_ms = bgm_cfg["intro_ms"]
+
+    total_ms = duration_ms(final_audio)
+    fmt = config.normalize_export_format(export_format)
+    ext = config.EXPORT_FORMATS[fmt]["ext"]
+    audio_filename = _unique_output_name(f"{stem}{ext}")
     dest = config.OUTPUT_DIR / audio_filename
-    await loop.run_in_executor(None, export_mp3, audio, dest)
+    await loop.run_in_executor(
+        None,
+        lambda: export_audio(final_audio, dest, fmt, bitrate=mp3_bitrate),
+    )
 
     subtitles: Dict[str, str] = {}
     subtitle_urls: Dict[str, str] = {}
@@ -487,22 +559,32 @@ async def render_single_track(
         report(94, "正在生成字幕…")
         check_cancel()
         subtitle_stem = Path(audio_filename).stem
-        events = stats.get("events") or []
+        # 关键对齐：BGM 前奏留白必须同步加到全局字幕游标上。
+        events = [dict(e) for e in (stats.get("events") or [])]
+        for event in events:
+            event["start_ms"] = int(event.get("start_ms") or 0) + intro_ms
+            event["end_ms"] = int(event.get("end_ms") or 0) + intro_ms
         lines: List[subtitle_generator.SubtitleLine] = []
         if events:
             lines = subtitle_generator.build_lines(events)
         if not lines:
             speech_text = "".join(s.text for s in merged if s.type == "speech")
             lines = subtitle_generator.build_lines(
-                subtitle_generator.fallback_events(speech_text, 0, total_ms)
+                subtitle_generator.fallback_events(
+                    speech_text, intro_ms, intro_ms + voice_total_ms
+                )
             )
-        lines = subtitle_generator.spread_lines(lines, total_ms)
+        # 字幕最后一行的尾巴对齐到人声结束处，不拖到 BGM 尾奏里
+        lines = subtitle_generator.spread_lines(lines, intro_ms + voice_total_ms)
         if lines:
             subtitles = subtitle_generator.write_subtitles(
-                lines, stem=subtitle_stem, title=subtitle_stem
+                lines,
+                stem=subtitle_stem,
+                title=subtitle_stem,
+                out_dir=config.SUBTITLE_DIR,
             )
             subtitle_urls = {
-                fmt: f"/api/subtitles/{name}" for fmt, name in subtitles.items()
+                fmt_key: f"/api/subtitles/{name}" for fmt_key, name in subtitles.items()
             }
 
     return {
@@ -515,6 +597,8 @@ async def render_single_track(
         "segment_count": len(jobs),
         "subtitles": subtitles,
         "subtitle_urls": subtitle_urls,
+        "export_format": fmt,
+        "bgm_applied": intro_ms > 0 or bool(bgm_cfg["enabled"]),
     }
 
 
@@ -548,6 +632,11 @@ def _build_record(
     split_by_chapter: bool,
     parse_dialogue_prefix: bool,
     title_override: str = "",
+    use_pronunciation_dict: bool = False,
+    export_format: str = config.DEFAULT_EXPORT_FORMAT,
+    mp3_bitrate: str = "128k",
+    loudnorm: bool = False,
+    bgm: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     voice_meta = config.VOICE_MAP.get(voice_id, {})
     stats = text_stats(
@@ -585,6 +674,12 @@ def _build_record(
         "generate_subtitles": generate_subtitles,
         "split_by_chapter": split_by_chapter,
         "parse_dialogue_prefix": parse_dialogue_prefix,
+        # V2.1 字段（旧记录读取时由 load_history 自动补默认值）
+        "use_pronunciation_dict": bool(use_pronunciation_dict),
+        "export_format": config.normalize_export_format(export_format),
+        "mp3_bitrate": str(mp3_bitrate or "128k"),
+        "loudnorm": bool(loudnorm),
+        "bgm": config.normalize_bgm_config(bgm),
         "voice_count": stats.get("voice_count", 1),
         "voice_names": stats.get("voice_names", []),
         "created_at": created.timestamp(),
@@ -667,6 +762,11 @@ class TaskManager:
         generate_subtitles: bool = True,
         split_by_chapter: bool = False,
         parse_dialogue_prefix: bool = False,
+        use_pronunciation_dict: bool = False,
+        export_format: str = config.DEFAULT_EXPORT_FORMAT,
+        mp3_bitrate: str = "128k",
+        loudnorm: bool = False,
+        bgm: Optional[Dict[str, Any]] = None,
     ) -> None:
         work_dir = config.TMP_DIR / f"task_{state.task_id}"
         try:
@@ -704,6 +804,11 @@ class TaskManager:
                 parse_dialogue_prefix=parse_dialogue_prefix,
                 on_progress=on_progress,
                 cancel_check=lambda: state.cancel_requested,
+                use_pronunciation_dict=use_pronunciation_dict,
+                export_format=export_format,
+                mp3_bitrate=mp3_bitrate,
+                loudnorm=loudnorm,
+                bgm=bgm,
             )
             state.total_segments = state.total_segments or seg_count
             self._update(state, status=STAGE_DONE, progress=100, message="合成完成")
@@ -925,7 +1030,12 @@ class BatchManager:
                         source_name=item.source_name,
                         blocks=item.blocks,
                         generate_subtitles=batch.params["generate_subtitles"],
-                        parse_dialogue_prefix=batch.params["parse_dialogue_prefix"],
+                        parse_dialogue_prefix=batch.params.get("parse_dialogue_prefix", False),
+                        use_pronunciation_dict=batch.params.get("use_pronunciation_dict", False),
+                        export_format=batch.params.get("export_format", config.DEFAULT_EXPORT_FORMAT),
+                        mp3_bitrate=batch.params.get("mp3_bitrate", "128k"),
+                        loudnorm=batch.params.get("loudnorm", False),
+                        bgm=batch.params.get("bgm"),
                         on_progress=on_progress,
                         cancel_check=lambda: batch.cancel_requested,
                         progress_base=base,
@@ -1031,13 +1141,15 @@ def default_filename(text: str) -> str:
     return default_stem(text) + ".mp3"
 
 
-def _unique_output_name(name: str) -> str:
+def _unique_output_name(name: str, *, default_ext: str = ".mp3") -> str:
     base = sanitize_filename(name) or "语音合成"
-    stem = Path(base).stem or "语音合成"
-    candidate = f"{stem}.mp3"
+    path = Path(base)
+    stem = path.stem or "语音合成"
+    ext = path.suffix.lower() if path.suffix.lower() in {".mp3", ".wav", ".m4a"} else default_ext
+    candidate = f"{stem}{ext}"
     counter = 1
     while (config.OUTPUT_DIR / candidate).exists():
-        candidate = f"{stem}_{counter}.mp3"
+        candidate = f"{stem}_{counter}{ext}"
         counter += 1
     return candidate
 

@@ -287,8 +287,10 @@ def build_track(
     pause_count = 0
     cursor_ms = 0
     timeline: List[Dict[str, Any]] = []
+    seg_cursor: Dict[int, Tuple[int, int]] = {}
 
     for idx, seg in enumerate(segments):
+        seg_start_cursor = cursor_ms
         if seg.type == "pause":
             piece = make_silence(seg.duration_ms)
             pause_count += 1
@@ -328,6 +330,8 @@ def build_track(
 
         combined = piece if combined is None else combined + piece
         cursor_ms += actual_ms
+        if seg.type == "speech":
+            seg_cursor[idx] = (seg_start_cursor, cursor_ms)
 
     if combined is None:
         combined = AudioSegment.silent(duration=0, frame_rate=24000)
@@ -337,6 +341,27 @@ def build_track(
         "pause_count": pause_count,
         "total_ms": cursor_ms,
     }
+    if collect_timing:
+        # 音字分离：若本段被读音词典替换过，边界事件里的文字是「读音文本」，
+        # 必须用原文 seg.text 覆盖，否则字幕会出现 G M P / 虫塑 这类同音字。
+        for idx, seg in enumerate(segments):
+            if seg.type != "speech" or not seg.tts_text or seg.tts_text == seg.text:
+                continue
+            seg_start, seg_end = seg_cursor.get(idx, (0, 0))
+            segment_events = [
+                e for e in timeline
+                if seg_start <= e["start_ms"] < seg_end and e["text"]
+            ]
+            if not segment_events:
+                continue
+            start = min(e["start_ms"] for e in segment_events)
+            end = max(e["end_ms"] for e in segment_events)
+            segment_events[0]["text"] = seg.text
+            segment_events[0]["start_ms"] = start
+            segment_events[0]["end_ms"] = max(start + 1, end)
+            drop_ids = {id(e) for e in segment_events[1:]}
+            timeline[:] = [e for e in timeline if id(e) not in drop_ids]
+
     if collect_timing:
         stats["events"] = timeline
     return combined, stats
@@ -354,6 +379,9 @@ def export_mp3(audio, dest: Path, bitrate: str = config.MP3_BITRATE) -> Path:
     exe = ensure_ffmpeg()
 
     pcm = audio.set_frame_rate(24000).set_channels(1).set_sample_width(2).raw_data
+    # libmp3lame 在 24kHz 下单声道最高约 160kbps；192k/320k 必须升采样到
+    # 48kHz 才能真正达到标称码率（否则 192k 与 320k 产出完全相同）。
+    out_rate = 48000 if str(bitrate) in ("192k", "320k") else 24000
     cmd = [
         exe,
         "-nostdin",
@@ -367,6 +395,7 @@ def export_mp3(audio, dest: Path, bitrate: str = config.MP3_BITRATE) -> Path:
         "-i", "pipe:0",
         "-codec:a", "libmp3lame",
         "-b:a", bitrate,
+        "-ar", str(out_rate),
         "-f", "mp3",
         str(dest),
     ]
@@ -386,6 +415,200 @@ def export_mp3(audio, dest: Path, bitrate: str = config.MP3_BITRATE) -> Path:
 
 def duration_ms(audio) -> int:
     return int(len(audio))
+
+
+# ---------------------------------------------------------------------------
+# V2.1：多格式导出 + BGM 混音 / 闪避 / 响度标准化
+# ---------------------------------------------------------------------------
+_last_bgm_commands: List[List[str]] = []
+_last_bgm_error: str = ""
+
+
+def last_bgm_commands() -> List[List[str]]:
+    """返回最近一次 BGM 混音使用的 ffmpeg 命令（自检 / 测试用）。"""
+    return [list(cmd) for cmd in _last_bgm_commands]
+
+
+def _run_bgm(cmd: Sequence[str]) -> "subprocess.CompletedProcess":
+    """BGM 管线的所有 ffmpeg 调用都走这里，统一携带无窗口标志。"""
+    command = [str(x) for x in cmd]
+    _last_bgm_commands.append(command)
+    return run_hidden(command, capture_output=True, check=False)
+
+
+def _pcm_raw(audio) -> bytes:
+    return audio.set_frame_rate(24000).set_channels(1).set_sample_width(2).raw_data
+
+
+def export_wav(audio, dest: Path) -> Path:
+    """导出 24kHz / 16bit / 单声道 WAV（pcm_s16le，无损）。"""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    exe = ensure_ffmpeg()
+    cmd = [
+        exe, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "24000",
+        "-i", "pipe:0",
+        "-c:a", "pcm_s16le", "-f", "wav", str(dest),
+    ]
+    proc = run_hidden(cmd, input=_pcm_raw(audio), capture_output=True, check=False)
+    if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise AudioDecodeError(f"WAV 导出失败：{detail or '未知错误'}")
+    return dest
+
+
+def export_m4a(audio, dest: Path, bitrate: str = "192k") -> Path:
+    """导出 M4A（AAC），苹果生态与微信分享友好。"""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    exe = ensure_ffmpeg()
+    cmd = [
+        exe, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "24000",
+        "-i", "pipe:0",
+        "-c:a", "aac", "-b:a", bitrate, "-f", "mp4", str(dest),
+    ]
+    proc = run_hidden(cmd, input=_pcm_raw(audio), capture_output=True, check=False)
+    if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise AudioDecodeError(f"M4A 导出失败：{detail or '未知错误'}")
+    return dest
+
+
+def export_audio(
+    audio,
+    dest: Path,
+    export_format: str = config.DEFAULT_EXPORT_FORMAT,
+    bitrate: str = "128k",
+) -> Path:
+    """统一出口：MP3(128/192/320k)、WAV 无损、M4A(AAC 192k)。"""
+    fmt = config.normalize_export_format(export_format)
+    info = config.EXPORT_FORMATS[fmt]
+    dest = Path(dest)
+    wanted = dest.with_suffix(info["ext"])
+    if fmt.startswith("mp3"):
+        return export_mp3(audio, wanted, bitrate=info["bitrate"])
+    if fmt == "wav":
+        return export_wav(audio, wanted)
+    return export_m4a(audio, wanted, bitrate=info["bitrate"])
+
+
+def mix_with_bgm(
+    audio,
+    bgm_path: Path,
+    *,
+    volume: float = config.BGM_DEFAULT_VOLUME,
+    intro_ms: int = config.BGM_DEFAULT_INTRO_MS,
+    outro_ms: int = config.BGM_DEFAULT_OUTRO_MS,
+    ducking: bool = True,
+    loudnorm: bool = False,
+    work_dir: Optional[Path] = None,
+) -> Any:
+    """把人声与 BGM 混成一条音轨。
+
+    管线顺序：BGM 循环截取 → 音量 → 首尾淡入淡出 → sidechain 闪避 →
+    人声按 ``intro_ms`` 延迟 → amix → 可选 loudnorm(-16 LUFS)。
+
+    返回的新音轨总时长 = ``intro_ms + 人声时长 + outro_ms``；调用方必须把
+    ``intro_ms`` 同步加到字幕游标上，才能保证字幕与成品毫秒级对齐。
+    """
+    global _last_bgm_error
+    _last_bgm_commands.clear()
+    _last_bgm_error = ""
+
+    bgm_path = Path(bgm_path)
+    if not bgm_path.exists():
+        raise AudioDecodeError("所选背景音乐文件不存在，请重新上传。")
+
+    voice_ms = max(0, int(duration_ms(audio)))
+    intro_ms = max(0, int(intro_ms))
+    outro_ms = max(0, int(outro_ms))
+    total_ms = intro_ms + voice_ms + outro_ms
+    if total_ms <= 0:
+        raise AudioDecodeError("合成音频为空，无法添加背景音乐。")
+
+    work_dir = Path(work_dir or config.TMP_DIR)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    voice_wav = work_dir / "voice_track.wav"
+    mixed_wav = work_dir / "bgm_mixed.wav"
+    export_wav(audio, voice_wav)
+
+    total_s = total_ms / 1000.0
+    vol = max(0.0, min(1.0, float(volume)))
+    fmt = "aformat=sample_fmts=fltp:sample_rates=24000:channel_layouts=mono"
+    bgm_chain = [f"atrim=0:{total_s:.3f}", "asetpts=PTS-STARTPTS", fmt, f"volume={vol:.4f}"]
+    fade_in = min(float(config.BGM_FADE_IN_SECONDS), total_s / 2.0)
+    if fade_in > 0:
+        bgm_chain.append(f"afade=t=in:st=0:d={fade_in:.3f}")
+    if outro_ms > 0:
+        fade_start = max(0.0, (total_ms - outro_ms) / 1000.0)
+        bgm_chain.append(f"afade=t=out:st={fade_start:.3f}:d={outro_ms / 1000.0:.3f}")
+    bgm_filter = ",".join(bgm_chain)
+
+    parts: List[str] = []
+    if ducking:
+        parts.append(f"[0:a]{bgm_filter}[bgm0]")
+        parts.append(
+            f"[1:a]{fmt},asetpts=PTS-STARTPTS,asplit=2[vout][vkey0];"
+            f"[vkey0]adelay={intro_ms}|{intro_ms}[vkey]"
+        )
+        parts.append(
+            "[bgm0][vkey]sidechaincompress="
+            "threshold=0.02:ratio=6:attack=80:release=450[bgmduck]"
+        )
+        parts.append(f"[vout]adelay={intro_ms}|{intro_ms}[vdel]")
+        parts.append("[bgmduck][vdel]amix=inputs=2:duration=first:normalize=0[out0]")
+    else:
+        parts.append(f"[0:a]{bgm_filter}[bgm0]")
+        parts.append(f"[1:a]{fmt},asetpts=PTS-STARTPTS,adelay={intro_ms}|{intro_ms}[vdel]")
+        parts.append("[bgm0][vdel]amix=inputs=2:duration=first:normalize=0[out0]")
+
+    if loudnorm:
+        parts.append("[out0]loudnorm=I=-16:TP=-1.5:LRA=11[out]")
+    else:
+        parts.append("[out0]anull[out]")
+
+    cmd = [
+        ensure_ffmpeg(),
+        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-stream_loop", "-1", "-i", str(bgm_path),
+        "-i", str(voice_wav),
+        "-filter_complex", ";".join(parts),
+        "-map", "[out]",
+        "-t", f"{total_s:.3f}",
+        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+        "-f", "wav", str(mixed_wav),
+    ]
+    proc = _run_bgm(cmd)
+    if proc.returncode != 0 or not mixed_wav.exists() or mixed_wav.stat().st_size == 0:
+        _last_bgm_error = proc.stderr.decode("utf-8", errors="replace").strip()
+        # 兜底：滤镜链不兼容时用 pydub 直接叠加，保证成品仍可导出（无黑框）
+        return _fallback_mix(audio, bgm_path, volume, intro_ms, outro_ms)
+
+    mixed = load_audio(mixed_wav)
+    # 精确对齐到目标总时长（编码器帧长度可能多出几毫秒）
+    if duration_ms(mixed) > total_ms:
+        mixed = mixed[:total_ms]
+    elif duration_ms(mixed) < total_ms:
+        mixed = mixed + make_silence(total_ms - duration_ms(mixed))
+    return mixed
+
+
+def _fallback_mix(audio, bgm_path: Path, volume: float, intro_ms: int, outro_ms: int):
+    """极简兜底混音：循环 BGM + 前奏/尾奏留白（不闪黑框、不依赖滤镜链）。"""
+    voice_ms = int(duration_ms(audio))
+    total_ms = intro_ms + voice_ms + outro_ms
+    bgm = load_audio(bgm_path)
+    if len(bgm) <= 0:
+        raise AudioDecodeError("背景音乐无法解码，请更换文件。")
+    loops = max(1, int(total_ms / len(bgm)) + 1)
+    bed = (bgm * loops)[:total_ms]
+    bed = bed - int((1.0 - max(0.0, min(1.0, volume))) * 16)
+    speech = make_silence(intro_ms) + audio + make_silence(outro_ms)
+    if len(speech) < total_ms:
+        speech = speech + make_silence(total_ms - len(speech))
+    return bed.overlay(speech)
 
 
 def write_silent_wav(path: Path, duration_ms: int = 200) -> Path:

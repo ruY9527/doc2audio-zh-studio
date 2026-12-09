@@ -61,12 +61,16 @@ def _modules() -> str:
     import backend.config  # noqa: F401
     import backend.doc_parser  # noqa: F401
     import backend.main  # noqa: F401
+    import backend.pronunciation  # noqa: F401
+    import backend.presets  # noqa: F401
+    import backend.bgm  # noqa: F401
+    import backend.update_checker  # noqa: F401
     import backend.subtitle_generator  # noqa: F401
     import backend.task_manager  # noqa: F401
     import backend.text_processor  # noqa: F401
     import backend.tts_engine  # noqa: F401
 
-    return "backend 8 模块 + 全部第三方依赖导入成功"
+    return "backend 12 模块 + 全部第三方依赖导入成功"
 
 
 def _audioop() -> str:
@@ -250,8 +254,17 @@ def _api() -> str:
     body = health.json()
     if body.get("ffmpeg", {}).get("ok") is not True:
         raise AssertionError("health 报告 ffmpeg 不可用")
-    if body.get("version") != "2.0.0":
+    if body.get("version") != "2.1.0":
         raise AssertionError(f"版本号异常：{body.get('version')}")
+    for route in (
+        "/api/pronunciation",
+        "/api/bgm",
+        "/api/presets",
+        "/api/desktop/check-update",
+    ):
+        resp = client.get(route)
+        if resp.status_code != 200:
+            raise AssertionError(f"{route} 返回 {resp.status_code}")
 
     voices = client.get("/api/voices")
     if voices.status_code != 200 or len(voices.json().get("voices", [])) != 8:
@@ -292,11 +305,19 @@ def _frontend() -> str:
         if not path.exists() or path.stat().st_size < 1024:
             raise FileNotFoundError(f"前端资源缺失或过小：{path}")
     html_text = html.read_text(encoding="utf-8")
-    for needle in ("styles.css", "app.js", "modeSwitch", "batchView", "subtitleToggle"):
+    for needle in (
+        "styles.css", "app.js", "modeSwitch", "batchView", "subtitleToggle",
+        "previewSelectionBtn", "pronDictBtn", "bgmToggle", "exportFormatSelect",
+        "scenePresetSelect", "saveProjectBtn", "checkUpdateBtn",
+    ):
         if needle not in html_text:
             raise AssertionError(f"index.html 缺少 {needle}")
     js_text = js.read_text(encoding="utf-8")
-    for needle in ("PAUSE_TOKEN_RE", "DIRECTIVE_RE", "stripControlTags", "batchUpload"):
+    for needle in (
+        "PAUSE_TOKEN_RE", "DIRECTIVE_RE", "stripControlTags", "batchUpload",
+        "selectionInfo", "toggleSelectionPreview", "renderPronRules",
+        "collectBgmConfig", "buildProject", "checkUpdateBtn",
+    ):
         if needle not in js_text:
             raise AssertionError(f"app.js 缺少 {needle}")
     return f"html {html.stat().st_size}B / css {css.stat().st_size}B / js {js.stat().st_size}B"

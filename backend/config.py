@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 APP_VERSION = VERSION
 
 # ----------------------------------------------------------------------------
@@ -80,6 +80,12 @@ ARCHIVE_DIR = DATA_DIR / "archives"
 LOGS_DIR = DATA_DIR / "logs"
 HISTORY_FILE = DATA_DIR / "history.json"
 
+# V2.1：读音词典、本地 BGM 曲库、场景预设
+PRONUNCIATION_FILE = DATA_DIR / "pronunciation_dict.json"
+BGM_DIR = DATA_DIR / "bgm"
+BGM_INDEX_FILE = DATA_DIR / "bgm_index.json"
+PRESETS_FILE = DATA_DIR / "presets.json"
+
 for _p in (
     DATA_DIR,
     PREVIEW_DIR,
@@ -88,6 +94,7 @@ for _p in (
     SUBTITLE_DIR,
     ARCHIVE_DIR,
     LOGS_DIR,
+    BGM_DIR,
     HISTORY_FILE.parent,
 ):
     try:
@@ -122,6 +129,83 @@ TRIM_THRESHOLD_DB = -48.0        # 静音判定阈值
 MP3_BITRATE = "128k"
 PREVIEW_TEXT = "各位好，这里是中文语音工坊的试听示例。晴天午后，风从窗边掠过，书页轻轻翻动，我们慢慢读一段文字。"
 PREVIEW_TTL_SECONDS = 30 * 24 * 3600
+
+# ----------------------------------------------------------------------------
+# V2.1：局部试听 / 导出格式 / BGM 后期
+# ----------------------------------------------------------------------------
+SELECTION_PREVIEW_MAX_CHARS = 800  # 单次选中试听的有效字数上限
+BGM_MAX_BYTES = 30 * 1024 * 1024   # 单个 BGM 文件上限 30MB
+BGM_ALLOWED_EXTENSIONS = (".mp3", ".wav", ".m4a")
+BGM_DEFAULT_VOLUME = 0.15          # 15%（前端滑块 5%~50%）
+BGM_DEFAULT_INTRO_MS = 1500
+BGM_DEFAULT_OUTRO_MS = 2500
+BGM_DEFAULT_DUCKING = True
+BGM_DEFAULT_LOUDNORM = False
+BGM_FADE_IN_SECONDS = 1.5
+
+#: 导出格式 → (文件后缀, MP3 码率或 AAC 码率)。WAV 为 pcm_s16le 无损。
+EXPORT_FORMATS: Dict[str, Dict[str, str]] = {
+    "mp3_128": {"ext": ".mp3", "bitrate": "128k", "label": "MP3 标准 (128k)"},
+    "mp3_192": {"ext": ".mp3", "bitrate": "192k", "label": "MP3 高清 (192k)"},
+    "mp3_320": {"ext": ".mp3", "bitrate": "320k", "label": "MP3 极高 (320k)"},
+    "wav": {"ext": ".wav", "bitrate": "", "label": "WAV 无损"},
+    "m4a": {"ext": ".m4a", "bitrate": "192k", "label": "M4A (AAC 192k)"},
+}
+DEFAULT_EXPORT_FORMAT = "mp3_128"
+
+#: GitHub Releases 检查更新
+GITHUB_RELEASES_API = "https://api.github.com/repos/ruY9527/doc2audio-zh-studio/releases/latest"
+GITHUB_RELEASES_PAGE = "https://github.com/ruY9527/doc2audio-zh-studio/releases"
+UPDATE_CHECK_TIMEOUT_SECONDS = 6.0
+
+
+def normalize_export_format(value: Any) -> str:
+    """兼容旧请求的 ``mp3`` / ``128k`` 写法；未知值回退到默认格式。"""
+    raw = str(value or "").strip().lower()
+    if raw in EXPORT_FORMATS:
+        return raw
+    aliases = {
+        "mp3": "mp3_128",
+        "128k": "mp3_128",
+        "192k": "mp3_192",
+        "320k": "mp3_320",
+        "aac": "m4a",
+        "mp4": "m4a",
+    }
+    return aliases.get(raw, DEFAULT_EXPORT_FORMAT)
+
+
+def export_extension(export_format: Any) -> str:
+    return EXPORT_FORMATS[normalize_export_format(export_format)]["ext"]
+
+
+def normalize_bgm_config(value: Any) -> Dict[str, Any]:
+    """把任意来源的 BGM 配置补齐默认值（兼容缺少新字段的旧工程）。"""
+    raw = value if isinstance(value, dict) else {}
+    try:
+        volume = float(raw.get("volume", BGM_DEFAULT_VOLUME))
+    except (TypeError, ValueError):
+        volume = BGM_DEFAULT_VOLUME
+    # 前端滑块用 5~50 的百分数，配置内部统一用 0.05~0.5
+    if volume > 1.0:
+        volume = volume / 100.0
+    volume = max(0.05, min(0.5, volume))
+
+    def _ms(key: str, default: int) -> int:
+        try:
+            return max(0, min(5000, int(round(float(raw.get(key, default))))))
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "bgm_id": str(raw.get("bgm_id") or ""),
+        "volume": round(volume, 3),
+        "intro_ms": _ms("intro_ms", BGM_DEFAULT_INTRO_MS),
+        "outro_ms": _ms("outro_ms", BGM_DEFAULT_OUTRO_MS),
+        "ducking": bool(raw.get("ducking", BGM_DEFAULT_DUCKING)),
+        "loudnorm": bool(raw.get("loudnorm", BGM_DEFAULT_LOUDNORM)),
+    }
 
 # ----------------------------------------------------------------------------
 # 字幕
@@ -515,6 +599,9 @@ def desktop_info() -> Dict[str, Any]:
         "archive_dir": str(ARCHIVE_DIR),
         "logs_dir": str(LOGS_DIR),
         "tmp_dir": str(TMP_DIR),
+        "bgm_dir": str(BGM_DIR),
+        "pronunciation_file": str(PRONUNCIATION_FILE),
+        "presets_file": str(PRESETS_FILE),
         "history_file": str(HISTORY_FILE),
         "bundled_ffmpeg": str(BUNDLED_FFMPEG),
         "bundled_ffmpeg_exists": BUNDLED_FFMPEG.exists(),

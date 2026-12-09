@@ -110,7 +110,7 @@ def main() -> int:
             port, info = hit
             check("exe 启动成功", True, f"端口 {port}")
             check("health.status", info.get("status") == "ok", str(info.get("status")))
-            check("health.version", info.get("version") == "2.0.0", str(info.get("version")))
+            check("health.version", info.get("version") == "2.1.0", str(info.get("version")))
             check("voice_count == 8", info.get("tts", {}).get("voice_count") == 8, str(info.get("tts", {}).get("voice_count")))
             ff = info.get("ffmpeg", {})
             check("ffmpeg 可用", bool(ff.get("ok")), f"source={ff.get('source')}")

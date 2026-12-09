@@ -229,6 +229,9 @@ class Segment:
     # 分章拆分时的归属信息
     chapter_index: int = 0
     chapter_title: str = ""
+    # --- V2.1 音字分离：实际喂给 edge-tts 的读音文本 -------------------------
+    # 空字符串表示与 text 相同。字幕、字数统计、界面展示永远只用 text。
+    tts_text: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -240,6 +243,7 @@ class Segment:
         }
         if self.type == "speech":
             data["text"] = self.text
+            data["tts_text"] = self.tts_text or self.text
             data["chars"] = len(self.text)
             data["voice_id"] = self.voice_id
             data["rate"] = self.rate if self.rate is not None else 1.0
@@ -285,6 +289,47 @@ class SpeechContext:
             "pitch": self.pitch,
             "tone": self.tone,
         }
+
+
+def extract_context_at_offset(
+    full_text: str,
+    offset: int,
+    default_voice_id: str,
+    default_rate: float,
+) -> SpeechContext:
+    """扫描 ``full_text[:offset]``，还原光标处正在生效的发声上下文。
+
+    局部试听必须继承前文的 ``[声音:xxx]`` / ``[语速]`` / ``[音量]`` /
+    ``[音高]`` / ``[语气]``，否则选中第 5 段试听时会丢失第 2 段设定的角色。
+    未闭合的 ``[强调]`` / ``[轻声]`` 视为在光标处仍生效，因此不做栈回退。
+
+    返回的 ``rate`` 已经把面板倍率折算进去；与整篇合成时的规则一致：正文里
+    显式写过语速标签时用标签值，否则沿用面板倍率。
+    """
+    prefix = (full_text or "")[: max(0, int(offset or 0))]
+    ctx = SpeechContext()
+    stack: List[SpeechContext] = []
+    soft_wrap_mode = _has_closing_soft(prefix)
+    for match in COMBINED_TAG_RE.finditer(prefix):
+        groups = match.groupdict()
+        if groups.get("tag") or groups.get("tag2"):
+            continue  # 停顿标签不改变发声参数
+        _apply_directive(match, ctx, stack, soft_wrap_mode=soft_wrap_mode)
+
+    try:
+        panel_rate = float(default_rate)
+    except (TypeError, ValueError):
+        panel_rate = 1.0
+    panel_rate = _clamp(panel_rate, RATE_MIN, RATE_MAX)
+    effective_rate = ctx.rate if ctx.rate != 1.0 else panel_rate
+
+    return SpeechContext(
+        voice_id=ctx.voice_id or (default_voice_id or None),
+        rate=round(effective_rate, 3),
+        volume=int(_clamp(ctx.volume, -50, 50)),
+        pitch=int(_clamp(ctx.pitch, -15, 15)),
+        tone=ctx.tone,
+    )
 
 
 @dataclass
@@ -979,8 +1024,13 @@ def build_segments(
     parse_dialogue_prefix: bool = False,
     chapter_index: int = 0,
     chapter_title: str = "",
+    initial_context: Optional[SpeechContext] = None,
 ) -> List[Segment]:
-    """把文本编排为有序事件列表（V2.0：含多角色与局部语速/语气）。"""
+    """把文本编排为有序事件列表（V2.0：含多角色与局部语速/语气）。
+
+    ``initial_context`` 是 V2.1 局部试听用的起始发声状态（由
+    :func:`extract_context_at_offset` 从前文推导）；不传时行为与 V2.0 相同。
+    """
     profile = dict(DEFAULT_PAUSE_PROFILE)
     if pause_profile:
         for k in ("heading", "paragraph", "list"):
@@ -991,7 +1041,7 @@ def build_segments(
         blocks = iter_blocks(text)
 
     segments: List[Segment] = []
-    ctx = SpeechContext()
+    ctx = initial_context.clone() if initial_context is not None else SpeechContext()
     stack: List[SpeechContext] = []
     group_id = 0
     last_was_pause = True  # 开头不补停顿

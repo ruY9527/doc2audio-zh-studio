@@ -40,7 +40,7 @@ SPEC_FILE = BUILD_DIR / "doc2audio.spec"
 ISS_FILE = BUILD_DIR / "installer.iss"
 BIN_DIR = ROOT / "bin"
 ASSETS_DIR = ROOT / "assets"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 REQUIRED_MODULES = (
     ("PyInstaller", "pyinstaller", "打包器"),
@@ -225,14 +225,20 @@ data 目录里的内容：
   previews/   播音员试听缓存
   logs/       运行日志（出问题时把这里的日志发出来）
   tmp/        合成过程的临时文件，退出时自动清理
+  bgm/        本地背景音乐曲库（可上传复用）
+  pronunciation_dict.json  自定义读音词典
+  presets.json             自定义场景预设
 
 【主要功能】
 1. Word / TXT / Markdown / PPT / PDF 转中文语音
 2. 多角色混读：[声音:云健] … [声音:晓晓]
 3. 局部语速与语气：[语速 0.85x] [语气:沉稳] [强调]…[/强调]
 4. 手动停顿：[停顿 2秒] [pause] [break=1s]
-5. 同步生成 SRT / LRC / VTT 精准字幕
+5. 同步生成 SRT / LRC / VTT 精准字幕（读音词典不改变字幕原文）
 6. 按一级标题拆分多个音频，支持批量队列
+7. 选中段落 Ctrl+Shift+P 快速试听，自动继承前文角色
+8. BGM 循环 / 人声闪避 / -16 LUFS 响度均衡与 MP3/WAV/M4A 导出
+9. 场景预设、.d2a 工程文件与每 3 秒自动草稿
 
 【仍然想用浏览器】
 在本目录执行 python app.py，然后访问 http://127.0.0.1:8000

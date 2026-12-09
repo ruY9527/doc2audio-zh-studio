@@ -184,7 +184,21 @@
     // 桌面版
     desktop: null,
     desktopReady: false,
+    // V2.1
+    selectionAudio: null,
+    selectionBusy: false,
+    pronRules: [],
+    pronEnabled: true,
+    bgmTracks: [],
+    bgmAudio: null,
+    presets: [],
+    draftTimer: null,
   };
+
+  const EXPORT_EXT = {
+    mp3_128: '.mp3', mp3_192: '.mp3', mp3_320: '.mp3', wav: '.wav', m4a: '.m4a',
+  };
+  const DRAFT_KEY = 'doc2audio_autosave_v21';
 
   /* ============================================================
      桌面版能力（pywebview 内可用，浏览器模式自动降级）
@@ -578,7 +592,18 @@
   });
   dropzone.addEventListener('drop', (ev) => {
     const files = ev.dataTransfer && ev.dataTransfer.files;
-    if (files && files.length) uploadFile(files[0]);
+    if (!files || !files.length) return;
+    const file = files[0];
+    if (file.name.toLowerCase().endsWith('.d2a')) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try { openProjectPayload(JSON.parse(String(reader.result))); }
+        catch (err) { toast('工程文件解析失败：' + err.message, true); }
+      };
+      reader.readAsText(file, 'utf-8');
+      return;
+    }
+    uploadFile(file);
   });
   fileInput.addEventListener('change', () => {
     if (fileInput.files && fileInput.files.length) {
@@ -1034,6 +1059,11 @@
       generate_subtitles: $('#subtitleToggle').checked,
       split_by_chapter: $('#chapterToggle').checked,
       parse_dialogue_prefix: $('#dialogueToggle').checked,
+      use_pronunciation_dict: $('#pronEnabledToggle').checked,
+      export_format: $('#exportFormatSelect').value,
+      mp3_bitrate: '128k',
+      loudnorm: $('#bgmLoudnormToggle').checked,
+      bgm: collectBgmConfig(),
     };
 
     setBusy(true);
@@ -1140,6 +1170,7 @@
     downloadBtn.setAttribute('download', state.currentFilename);
     downloadBtn.dataset.saveUrl = audioUrl;
     downloadBtn.dataset.saveName = state.currentFilename;
+    downloadBtn.lastChild.textContent = ` 下载 ${(state.currentFilename.split('.').pop() || 'mp3').toUpperCase()}`;
 
     const locateBtn = $('#locateBtn');
     if (locateBtn) {
@@ -1534,6 +1565,11 @@
       preset: state.batch.preset,
       generate_subtitles: $('#batchSubtitleToggle').checked,
       parse_dialogue_prefix: false,
+      use_pronunciation_dict: $('#batchPronToggle').checked,
+      export_format: $('#batchExportFormatSelect').value,
+      mp3_bitrate: '128k',
+      loudnorm: $('#bgmLoudnormToggle').checked,
+      bgm: collectBgmConfig(),
     };
 
     setBatchRunning(true);
@@ -1820,6 +1856,577 @@
     }
   });
 
+  /* ============================================================
+     V2.1：局部试听 / 读音词典 / BGM / 预设 / 工程 / 草稿 / 更新
+     ============================================================ */
+  function currentSettings() {
+    return {
+      voice_id: state.selectedVoice,
+      rate: state.rate,
+      preset: state.preset,
+      auto_pause: $('#autoPauseToggle').checked,
+      pause_profile: state.fineDirty ? state.finePause : null,
+      generate_subtitles: $('#subtitleToggle').checked,
+      split_by_chapter: $('#chapterToggle').checked,
+      parse_dialogue_prefix: $('#dialogueToggle').checked,
+      use_pronunciation_dict: $('#pronEnabledToggle').checked,
+      export_format: $('#exportFormatSelect').value,
+      mp3_bitrate: '128k',
+      loudnorm: $('#bgmLoudnormToggle').checked,
+      bgm: collectBgmConfig(),
+    };
+  }
+
+  function applySettings(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    if (settings.voice_id && state.voices.some((v) => v.id === settings.voice_id)) {
+      state.selectedVoice = settings.voice_id;
+    }
+    if (settings.rate !== undefined) {
+      state.rate = Math.max(0.75, Math.min(1.5, Number(settings.rate) || 1));
+      $('#rateSlider').value = String(state.rate);
+      $('#rateValue').textContent = state.rate.toFixed(2) + 'x';
+    }
+    if (settings.preset) {
+      state.preset = settings.preset;
+      $$('#presetGroup button').forEach((b) => b.classList.toggle('active', b.dataset.preset === state.preset));
+      applyPresetToFine(state.preset);
+    }
+    if (settings.pause_profile) {
+      state.finePause = {
+        heading: Number(settings.pause_profile.heading ?? 1.0),
+        paragraph: Number(settings.pause_profile.paragraph ?? 0.5),
+        list: Number(settings.pause_profile.list ?? 0.35),
+      };
+      state.fineDirty = true;
+      $('#headingPause').value = String(state.finePause.heading);
+      $('#paraPause').value = String(state.finePause.paragraph);
+      $('#listPause').value = String(state.finePause.list);
+      updateFineLabels();
+    }
+    const toggles = {
+      autoPauseToggle: settings.auto_pause,
+      subtitleToggle: settings.generate_subtitles,
+      chapterToggle: settings.split_by_chapter,
+      dialogueToggle: settings.parse_dialogue_prefix,
+      pronEnabledToggle: settings.use_pronunciation_dict,
+      bgmEnabledToggle: settings.bgm && settings.bgm.enabled,
+      bgmDuckingToggle: settings.bgm && settings.bgm.ducking,
+      bgmLoudnormToggle: settings.loudnorm !== undefined ? settings.loudnorm : settings.bgm && settings.bgm.loudnorm,
+    };
+    Object.entries(toggles).forEach(([id, value]) => {
+      const el = $('#' + id);
+      if (el && value !== undefined) el.checked = !!value;
+    });
+    if (settings.export_format) {
+      $('#exportFormatSelect').value = settings.export_format;
+      updateExportExt();
+    }
+    const bgm = settings.bgm || {};
+    if (bgm.bgm_id) $('#bgmTrackSelect').value = bgm.bgm_id;
+    if (bgm.volume !== undefined) $('#bgmVolumeSlider').value = String(Math.round(bgm.volume * 100));
+    if (bgm.intro_ms !== undefined) $('#bgmIntroSlider').value = String(bgm.intro_ms / 1000);
+    if (bgm.outro_ms !== undefined) $('#bgmOutroSlider').value = String(bgm.outro_ms / 1000);
+    updateBgmLabels();
+    renderVoices();
+  }
+
+  function updateExportExt() {
+    const fmt = $('#exportFormatSelect').value;
+    $('#filenameExt').textContent = EXPORT_EXT[fmt] || '.mp3';
+  }
+  $('#exportFormatSelect').addEventListener('change', updateExportExt);
+
+  /* ---------------- 局部选中试听 ---------------- */
+  const previewBtn = $('#previewSelectionBtn');
+
+  function selectionInfo() {
+    const start = textArea.selectionStart || 0;
+    const end = textArea.selectionEnd || 0;
+    const raw = textArea.value.slice(start, end);
+    return { start, end, raw, chars: stripControlTags(raw).replace(/\s/g, '').length };
+  }
+
+  function updateSelectionButton() {
+    if (state.selectionBusy) return;
+    const info = selectionInfo();
+    const ok = info.chars > 0;
+    previewBtn.disabled = !ok;
+    $('#selectionCount').textContent = ok ? `(${info.chars}字)` : '';
+    previewBtn.title = ok
+      ? `试听选中的 ${info.chars} 个字（Ctrl+Shift+P），自动继承前文角色与语气`
+      : '选中一段文字可快速试听（Ctrl+Shift+P）';
+  }
+
+  function stopSelectionPreview() {
+    if (state.selectionAudio) {
+      try { state.selectionAudio.pause(); } catch (e) { /* ignore */ }
+    }
+    state.selectionBusy = false;
+    previewBtn.textContent = '▶ 试听选中 ';
+    previewBtn.appendChild($('#selectionCount'));
+    updateSelectionButton();
+  }
+
+  async function toggleSelectionPreview() {
+    if (state.selectionBusy) { stopSelectionPreview(); return; }
+    const info = selectionInfo();
+    if (!info.chars) { toast('请先选中一段文字', true); return; }
+    if (info.chars > 800) { toast('单次试听最多 800 字，请缩小选中范围', true); return; }
+    state.selectionBusy = true;
+    previewBtn.disabled = false;
+    previewBtn.textContent = '⏹ 停止试听';
+    try {
+      const profile = state.fineDirty ? state.finePause : null;
+      const res = await fetch('/api/preview-selection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          full_text: textArea.value,
+          selection_start: info.start,
+          selection_end: info.end,
+          voice_id: state.selectedVoice,
+          rate: state.rate,
+          preset: state.preset,
+          pause_profile: profile,
+          auto_pause: false,
+          parse_dialogue_prefix: $('#dialogueToggle').checked,
+          use_pronunciation_dict: $('#pronEnabledToggle').checked,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || '试听失败');
+      }
+      if (!state.selectionBusy) return; // 请求期间用户已点停止
+      const blob = await res.blob();
+      if (state.selectionAudio) {
+        try { state.selectionAudio.pause(); } catch (e) { /* ignore */ }
+      }
+      state.selectionAudio = new Audio(URL.createObjectURL(blob));
+      state.selectionAudio.onended = stopSelectionPreview;
+      await state.selectionAudio.play();
+    } catch (err) {
+      stopSelectionPreview();
+      toast(err.message || '试听失败', true);
+    }
+  }
+
+  previewBtn.addEventListener('click', toggleSelectionPreview);
+  ['keyup', 'mouseup', 'select', 'focus', 'input'].forEach((evt) => {
+    textArea.addEventListener(evt, updateSelectionButton);
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.ctrlKey && ev.shiftKey && (ev.key === 'P' || ev.key === 'p')) {
+      ev.preventDefault();
+      toggleSelectionPreview();
+    }
+  });
+
+  /* ---------------- 读音词典 ---------------- */
+  async function loadPronRules() {
+    try {
+      const data = await api('/api/pronunciation');
+      state.pronRules = data.rules || [];
+      $('#pronDictBadge').textContent = String(data.enabled_count || 0);
+      renderPronRules();
+    } catch (err) {
+      toast('读音词典加载失败：' + err.message, true);
+    }
+  }
+
+  function renderPronRules() {
+    const keyword = ($('#pronSearchInput').value || '').trim().toLowerCase();
+    const tbody = $('#pronTableBody');
+    const rows = state.pronRules.filter((r) =>
+      !keyword || [r.source, r.replacement, r.category, r.note].some((v) => String(v || '').toLowerCase().includes(keyword))
+    );
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted">没有匹配的词条</td></tr>';
+      return;
+    }
+    tbody.innerHTML = rows.map((r) => `
+      <tr data-id="${escapeHtml(r.id)}">
+        <td><input type="checkbox" data-act="enabled" ${r.enabled ? 'checked' : ''} /></td>
+        <td><b>${escapeHtml(r.source)}</b></td>
+        <td>${escapeHtml(r.replacement)}</td>
+        <td><span class="pron-cat">${escapeHtml(r.category)}</span><span class="pron-note">${escapeHtml(r.note || '')}</span></td>
+        <td class="pron-ops">
+          <button class="link-btn" data-act="test" type="button">试听</button>
+          <button class="link-btn" data-act="edit" type="button">编辑</button>
+          <button class="link-btn danger" data-act="delete" type="button">删除</button>
+        </td>
+      </tr>`).join('');
+  }
+
+  function pronFormPayload() {
+    return {
+      source: ($('#pronSourceInput').value || '').trim(),
+      replacement: ($('#pronReplacementInput').value || '').trim(),
+      category: ($('#pronCategoryInput').value || '').trim() || '自定义',
+      enabled: true,
+    };
+  }
+
+  async function addPronRule() {
+    const payload = pronFormPayload();
+    if (!payload.source || !payload.replacement) { toast('请填写原词与替换读法', true); return; }
+    try {
+      await api('/api/pronunciation', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      $('#pronSourceInput').value = '';
+      $('#pronReplacementInput').value = '';
+      await loadPronRules();
+      toast('读音规则已保存');
+    } catch (err) { toast(err.message, true); }
+  }
+
+  function playBlob(blob, onEnded) {
+    if (state.bgmAudio) { try { state.bgmAudio.pause(); } catch (e) { /* ignore */ } }
+    state.bgmAudio = new Audio(URL.createObjectURL(blob));
+    if (onEnded) state.bgmAudio.onended = onEnded;
+    return state.bgmAudio.play().catch(() => {});
+  }
+
+  async function testPronRule(rule) {
+    try {
+      const res = await fetch('/api/pronunciation/test', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: rule.source, replacement: rule.replacement, voice_id: state.selectedVoice,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || '读音试听失败');
+      }
+      await playBlob(await res.blob());
+    } catch (err) { toast(err.message, true); }
+  }
+
+  $('#pronTableBody').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const id = btn.closest('tr').dataset.id;
+    const rule = state.pronRules.find((r) => r.id === id);
+    if (!rule) return;
+    if (btn.dataset.act === 'test') { await testPronRule(rule); return; }
+    if (btn.dataset.act === 'delete') {
+      try {
+        await api(`/api/pronunciation/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await loadPronRules();
+        toast('已删除该词条');
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (btn.dataset.act === 'edit') {
+      $('#pronSourceInput').value = rule.source;
+      $('#pronReplacementInput').value = rule.replacement;
+      $('#pronCategoryInput').value = rule.category || '自定义';
+      $('#pronSourceInput').dataset.editId = rule.id;
+      $('#pronAddBtn').textContent = '更新';
+    }
+  });
+
+  $('#pronTableBody').addEventListener('change', async (ev) => {
+    const box = ev.target.closest('input[data-act="enabled"]');
+    if (!box) return;
+    const id = box.closest('tr').dataset.id;
+    const rule = state.pronRules.find((r) => r.id === id);
+    if (!rule) return;
+    rule.enabled = box.checked;
+    try {
+      await api('/api/pronunciation', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rule),
+      });
+      await loadPronRules();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#pronAddBtn').addEventListener('click', async () => {
+    const editId = $('#pronSourceInput').dataset.editId;
+    if (editId) {
+      const payload = pronFormPayload();
+      payload.id = editId;
+      try {
+        await api('/api/pronunciation', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        delete $('#pronSourceInput').dataset.editId;
+        $('#pronAddBtn').textContent = '添加';
+        await loadPronRules();
+        toast('词条已更新');
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    await addPronRule();
+  });
+
+  $('#pronTestBtn').addEventListener('click', () => testPronRule(pronFormPayload()));
+  $('#pronSearchInput').addEventListener('input', renderPronRules);
+  $('#pronDictBtn').addEventListener('click', () => {
+    $('#pronMask').classList.remove('hidden');
+    $('#pronModal').classList.remove('hidden');
+    loadPronRules();
+  });
+  const closePron = () => {
+    $('#pronMask').classList.add('hidden');
+    $('#pronModal').classList.add('hidden');
+  };
+  $('#closePron').addEventListener('click', closePron);
+  $('#pronMask').addEventListener('click', closePron);
+
+  function downloadBlob(content, filename, type) {
+    const url = URL.createObjectURL(new Blob([content], { type: type || 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.setAttribute('download', filename);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  $('#pronImportBtn').addEventListener('click', () => $('#pronImportFile').click());
+  $('#pronImportFile').addEventListener('change', async () => {
+    const file = $('#pronImportFile').files[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const data = await api('/api/pronunciation/import', { method: 'POST', body: form });
+      await loadPronRules();
+      toast(`已合并导入 ${data.imported} 条规则`);
+    } catch (err) { toast(err.message, true); }
+    $('#pronImportFile').value = '';
+  });
+
+  async function exportPron(fmt) {
+    try {
+      const res = await fetch(`/api/pronunciation/export?format=${fmt}`);
+      if (!res.ok) throw new Error('导出失败');
+      downloadBlob(await res.text(), `pronunciation_dict.${fmt}`, fmt === 'csv' ? 'text/csv' : 'application/json');
+    } catch (err) { toast(err.message, true); }
+  }
+  $('#pronExportJsonBtn').addEventListener('click', () => exportPron('json'));
+  $('#pronExportCsvBtn').addEventListener('click', () => exportPron('csv'));
+
+  /* ---------------- BGM 曲库与后期 ---------------- */
+  function collectBgmConfig() {
+    return {
+      enabled: $('#bgmEnabledToggle').checked,
+      bgm_id: $('#bgmTrackSelect').value || '',
+      volume: Number($('#bgmVolumeSlider').value) / 100,
+      intro_ms: Math.round(Number($('#bgmIntroSlider').value) * 1000),
+      outro_ms: Math.round(Number($('#bgmOutroSlider').value) * 1000),
+      ducking: $('#bgmDuckingToggle').checked,
+      loudnorm: $('#bgmLoudnormToggle').checked,
+    };
+  }
+
+  function updateBgmLabels() {
+    $('#bgmVolumeVal').textContent = $('#bgmVolumeSlider').value + '%';
+    $('#bgmIntroVal').textContent = Number($('#bgmIntroSlider').value).toFixed(1) + 's';
+    $('#bgmOutroVal').textContent = Number($('#bgmOutroSlider').value).toFixed(1) + 's';
+  }
+  ['bgmVolumeSlider', 'bgmIntroSlider', 'bgmOutroSlider'].forEach((id) => {
+    $('#' + id).addEventListener('input', updateBgmLabels);
+  });
+
+  $('#bgmToggle').addEventListener('click', () => {
+    const body = $('#bgmBody');
+    const expanded = !body.classList.contains('hidden');
+    body.classList.toggle('hidden', expanded);
+    $('#bgmToggle').setAttribute('aria-expanded', String(!expanded));
+  });
+
+  async function loadBgmTracks() {
+    try {
+      const data = await api('/api/bgm');
+      state.bgmTracks = data.tracks || [];
+      const select = $('#bgmTrackSelect');
+      const current = select.value;
+      select.innerHTML = '<option value="">未选择曲目</option>' + state.bgmTracks.map((t) =>
+        `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}（${Math.round((t.duration_ms || 0) / 1000)}s）</option>`
+      ).join('');
+      if (state.bgmTracks.some((t) => t.id === current)) select.value = current;
+    } catch (err) { toast('BGM 曲库加载失败：' + err.message, true); }
+  }
+
+  $('#bgmUploadBtn').addEventListener('click', () => $('#bgmFileInput').click());
+  $('#bgmFileInput').addEventListener('change', async () => {
+    const file = $('#bgmFileInput').files[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const data = await api('/api/bgm/upload', { method: 'POST', body: form });
+      await loadBgmTracks();
+      $('#bgmTrackSelect').value = data.track.id;
+      $('#bgmEnabledToggle').checked = true;
+      toast('BGM 已加入曲库');
+    } catch (err) { toast(err.message, true); }
+    $('#bgmFileInput').value = '';
+  });
+
+  $('#bgmPreviewBtn').addEventListener('click', async () => {
+    const id = $('#bgmTrackSelect').value;
+    if (!id) { toast('请先选择曲目', true); return; }
+    try {
+      const res = await fetch(`/api/bgm/${encodeURIComponent(id)}/audio`);
+      if (!res.ok) throw new Error('试听失败');
+      await playBlob(await res.blob());
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#bgmDeleteBtn').addEventListener('click', async () => {
+    const id = $('#bgmTrackSelect').value;
+    if (!id) { toast('请先选择曲目', true); return; }
+    try {
+      await api(`/api/bgm/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await loadBgmTracks();
+      toast('已从曲库删除');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  /* ---------------- 场景预设 ---------------- */
+  async function loadPresets() {
+    try {
+      const data = await api('/api/presets');
+      state.presets = data.presets || [];
+      const select = $('#scenePresetSelect');
+      const current = select.value;
+      select.innerHTML = '<option value="">— 选择场景 —</option>' + state.presets.map((p) =>
+        `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.builtin ? '' : '（自定义）'}</option>`
+      ).join('');
+      if (state.presets.some((p) => p.id === current)) select.value = current;
+    } catch (err) { toast('场景预设加载失败：' + err.message, true); }
+  }
+
+  $('#scenePresetSelect').addEventListener('change', () => {
+    const preset = state.presets.find((p) => p.id === $('#scenePresetSelect').value);
+    if (!preset) return;
+    applySettings(preset.settings || {});
+    toast('已应用预设：' + preset.name);
+  });
+
+  $('#savePresetBtn').addEventListener('click', async () => {
+    const suggested = $('#scenePresetSelect').selectedOptions[0]?.textContent || '';
+    const name = window.prompt('给这套参数起个名字：', suggested.replace('（自定义）', '') + ' 副本');
+    if (!name) return;
+    try {
+      await api('/api/presets', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, description: '用户自定义场景预设', settings: currentSettings() }),
+      });
+      await loadPresets();
+      toast('预设已保存');
+    } catch (err) { toast(err.message, true); }
+  });
+
+  /* ---------------- .d2a 工程文件与自动草稿 ---------------- */
+  function buildProject() {
+    return {
+      schema_version: '2.1',
+      app_version: '2.1.0',
+      saved_at: new Date().toISOString(),
+      filename: ($('#filenameInput').value || '').trim(),
+      text: textArea.value,
+      settings: currentSettings(),
+    };
+  }
+
+  function saveProject() {
+    const project = buildProject();
+    const name = (project.filename || '未命名工程') + '.d2a';
+    downloadBlob(JSON.stringify(project, null, 2), name, 'application/json;charset=utf-8');
+    toast('工程已保存为 ' + name);
+  }
+
+  function openProjectPayload(payload) {
+    if (!payload || typeof payload !== 'object' || typeof payload.text !== 'string') {
+      throw new Error('不是有效的 .d2a 工程文件');
+    }
+    textArea.value = payload.text;
+    const settings = payload.settings || {};
+    if (payload.filename) $('#filenameInput').value = payload.filename;
+    applySettings(settings);
+    updateStats();
+    updateSelectionButton();
+    toast('工程已还原：' + (payload.filename || payload.text.slice(0, 12)));
+  }
+
+  $('#saveProjectBtn').addEventListener('click', saveProject);
+  $('#openProjectBtn').addEventListener('click', () => $('#projectFileInput').click());
+  $('#projectFileInput').addEventListener('change', () => {
+    const file = $('#projectFileInput').files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { openProjectPayload(JSON.parse(String(reader.result))); }
+      catch (err) { toast(err.message || '工程打开失败', true); }
+    };
+    reader.readAsText(file, 'utf-8');
+    $('#projectFileInput').value = '';
+  });
+
+  function saveDraft() {
+    try {
+      const payload = buildProject();
+      if (!payload.text.trim()) return;
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+    } catch (err) { /* localStorage 不可用时静默降级 */ }
+  }
+
+  function restoreDraft() {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const payload = JSON.parse(raw);
+      if (typeof payload.text !== 'string' || !payload.text.trim()) return;
+      openProjectPayload(payload);
+      $('#draftTime').textContent = payload.saved_at || '';
+      $('#draftBar').classList.remove('hidden');
+    } catch (err) { /* 损坏草稿直接忽略，不阻断启动 */ }
+  }
+
+  $('#clearDraftBtn').addEventListener('click', () => {
+    localStorage.removeItem(DRAFT_KEY);
+    $('#draftBar').classList.add('hidden');
+    toast('草稿已清空');
+  });
+
+  /* ---------------- 检查更新 ---------------- */
+  $('#checkUpdateBtn').addEventListener('click', async () => {
+    const box = $('#updateResult');
+    box.classList.remove('hidden');
+    box.classList.remove('error');
+    box.textContent = '正在检查 GitHub Releases…';
+    $('#checkUpdateBtn').disabled = true;
+    try {
+      const data = await api('/api/desktop/check-update');
+      if (data.status !== 'ok') {
+        box.textContent = data.message || '暂时无法检查更新，请稍后重试。';
+        return;
+      }
+      const version = data.latest_version || '未知';
+      const assetLinks = (data.assets || []).slice(0, 3).map((a) =>
+        `<li><a href="${escapeHtml(a.download_url)}" target="_blank" rel="noopener">${escapeHtml(a.name)}</a></li>`
+      ).join('');
+      box.innerHTML = `<p><b>${escapeHtml(data.message || '')}</b> <span class="muted">${escapeHtml(version)}</span></p>` +
+        (data.has_update && data.summary ? `<p class="update-summary">${escapeHtml(data.summary.slice(0, 500))}</p>` : '') +
+        `<p><a href="${escapeHtml(data.html_url)}" target="_blank" rel="noopener">前往 GitHub Releases →</a>` +
+        ` &nbsp; <a href="https://www.workbuddy.cn" target="_blank" rel="noopener">访问官网 →</a></p>` +
+        (assetLinks ? `<ul class="update-assets">${assetLinks}</ul>` : '');
+    } catch (err) {
+      box.textContent = '检查更新失败：' + err.message;
+    } finally {
+      $('#checkUpdateBtn').disabled = false;
+    }
+  });
+
   /* ---------------- 初始化 ---------------- */
   function init() {
     applyPresetToFine('standard');
@@ -1829,6 +2436,14 @@
     loadVoices();
     loadHistory();
     updateStats();
+    updateExportExt();
+    updateBgmLabels();
+    loadPronRules();
+    loadBgmTracks();
+    loadPresets();
+    updateSelectionButton();
+    restoreDraft();
+    state.draftTimer = setInterval(saveDraft, 3000);
     initDesktop();
   }
 
@@ -1843,7 +2458,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v2.0';
+      $('#versionBadge').textContent = 'v2.1';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -1851,10 +2466,10 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '2.0'} 桌面版` : `v${info.app_version || '2.0'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '2.1'} 桌面版` : `v${info.app_version || '2.1'}`;
     badge.title = isDesktop ? 'Windows 桌面版' : '网页版';
 
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.0.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.1.0'}`;
     $('#aboutRunMode').textContent = info.run_mode_label || info.run_mode || '';
     $('#aboutDataDir').textContent = info.data_dir || '—';
     $('#aboutDataDir').title = info.data_dir || '';

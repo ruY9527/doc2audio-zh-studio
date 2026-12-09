@@ -7,7 +7,7 @@
 
 #define MyAppName "中文语音工坊"
 #define MyAppNameEn "Doc2Audio Studio"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "ruY9527"
 #define MyAppURL "https://github.com/ruY9527/doc2audio-zh-studio"
 #define MyAppExeName "中文语音工坊.exe"

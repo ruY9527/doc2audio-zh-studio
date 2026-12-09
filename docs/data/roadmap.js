@@ -19,7 +19,11 @@ window.ROADMAP = {
         { title: "同步字幕导出", desc: ".srt / .lrc / .vtt 三格式与 MP3 逐句对齐", version: "v2.0" },
         { title: "PPT / PDF 直导", desc: "备注优先 + 翻页停顿；PDF 去页眉页脚与断行修复", version: "v2.0" },
         { title: "批量分章打包", desc: "最多 30 个文件排队，按一级标题拆分后一键 zip", version: "v2.0" },
-        { title: "Windows 桌面打包版", desc: "pywebview 无黑框、绿色便携包与 Inno Setup 安装包", version: "v2.0" }
+        { title: "Windows 桌面打包版", desc: "pywebview 无黑框、绿色便携包与 Inno Setup 安装包", version: "v2.0" },
+        { title: "局部选中段落快捷试听", desc: "框住一段即可继承前文音色与语气试听，支持 Ctrl+Shift+P", version: "v2.1" },
+        { title: "自定义读音词典", desc: "英文缩写与多音字纠偏，音字分离确保字幕永远是原文", version: "v2.1" },
+        { title: "BGM 混音与人声闪避", desc: "自动循环、淡入淡出、-16 LUFS 响度均衡与毫秒级字幕对齐", version: "v2.1" },
+        { title: "场景预设与 .d2a 工程", desc: "3 套内置预设 + 自定义保存、工程文件与自动草稿恢复", version: "v2.1" }
       ]
     },
     {
@@ -28,28 +32,7 @@ window.ROADMAP = {
       emoji: "🚧",
       hint: "下一个版本大概率会见到",
       status: "doing",
-      items: [
-        {
-          title: "局部选中段落快捷试听",
-          desc: "在编辑区框住一段就能单独合成试听，不用整篇重跑",
-          progress: 65
-        },
-        {
-          title: "自定义读音词典",
-          desc: "专有名词、多音字、英文缩写的读法纠偏，可导入导出词表",
-          progress: 40
-        },
-        {
-          title: "BGM 背景音乐混音与人声闪避",
-          desc: "铺一条背景音乐，说话时自动压低、停顿时回升",
-          progress: 25
-        },
-        {
-          title: "导出预设与工程文件",
-          desc: "把音色、停顿、语气保存成可复用的预设与 .d2a 工程",
-          progress: 15
-        }
-      ]
+      items: []
     },
     {
       id: "next",

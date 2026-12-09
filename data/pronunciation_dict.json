@@ -1,0 +1,113 @@
+{
+  "schema_version": "2.1",
+  "rules": [
+    {
+      "id": "builtin_001",
+      "source": "GMP",
+      "replacement": "G M P",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "逐字母清晰朗读"
+    },
+    {
+      "id": "builtin_002",
+      "source": "ISO",
+      "replacement": "I S O",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "逐字母清晰朗读"
+    },
+    {
+      "id": "builtin_003",
+      "source": "OEM",
+      "replacement": "O E M",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "逐字母清晰朗读"
+    },
+    {
+      "id": "builtin_004",
+      "source": "ODM",
+      "replacement": "O D M",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "逐字母清晰朗读"
+    },
+    {
+      "id": "builtin_005",
+      "source": "SKU",
+      "replacement": "S K U",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "逐字母清晰朗读"
+    },
+    {
+      "id": "builtin_006",
+      "source": "B2B",
+      "replacement": "B two B",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "商务模式常见读法"
+    },
+    {
+      "id": "builtin_007",
+      "source": "SOP",
+      "replacement": "S O P",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "标准作业流程"
+    },
+    {
+      "id": "builtin_008",
+      "source": "KPI",
+      "replacement": "K P I",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "绩效指标"
+    },
+    {
+      "id": "builtin_009",
+      "source": "ROI",
+      "replacement": "R O I",
+      "category": "英文缩写",
+      "enabled": true,
+      "case_sensitive": false,
+      "note": "投资回报率"
+    },
+    {
+      "id": "builtin_010",
+      "source": "重塑",
+      "replacement": "虫塑",
+      "category": "多音字",
+      "enabled": false,
+      "case_sensitive": false,
+      "note": "示例：按需开启，字幕仍显示「重塑」"
+    },
+    {
+      "id": "builtin_011",
+      "source": "行长",
+      "replacement": "航长",
+      "category": "多音字",
+      "enabled": false,
+      "case_sensitive": false,
+      "note": "示例：按需开启，字幕仍显示「行长」"
+    },
+    {
+      "id": "builtin_012",
+      "source": "着重",
+      "replacement": "卓重",
+      "category": "多音字",
+      "enabled": false,
+      "case_sensitive": false,
+      "note": "示例：按需开启，字幕仍显示「着重」"
+    }
+  ]
+}

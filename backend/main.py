@@ -10,6 +10,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from starlette.background import BackgroundTask
+
 from fastapi import (
     FastAPI,
     File,
@@ -23,8 +25,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import config, subtitle_generator
-from .audio_merger import ensure_ffmpeg, ffmpeg_source, no_window_kwargs, run_hidden
+from . import config, subtitle_generator, tts_engine, update_checker
+from .audio_merger import (
+    build_track,
+    ensure_ffmpeg,
+    export_mp3,
+    ffmpeg_source,
+    no_window_kwargs,
+    run_hidden,
+)
+from .bgm import BGMError, bgm_manager, probe_duration_ms
+from .presets import preset_manager
+from .pronunciation import pronunciation_manager
 from .doc_parser import (
     FILE_TYPE_LABELS,
     SUPPORTED_EXTENSIONS,
@@ -57,6 +69,7 @@ from .text_processor import (
     clean_text,
     count_pause_tokens,
     effective_char_count,
+    extract_context_at_offset,
     iter_blocks,
     mark_pauses,
     split_by_chapter,
@@ -115,6 +128,12 @@ class SynthesizeRequest(BaseModel):
     generate_subtitles: bool = True
     split_by_chapter: bool = False
     parse_dialogue_prefix: bool = False
+    # V2.1
+    use_pronunciation_dict: bool = False
+    export_format: str = config.DEFAULT_EXPORT_FORMAT
+    mp3_bitrate: str = "128k"
+    loudnorm: bool = False
+    bgm: Optional[Dict[str, Any]] = None
 
 
 class BatchStartRequest(BaseModel):
@@ -127,6 +146,51 @@ class BatchStartRequest(BaseModel):
     generate_subtitles: bool = True
     parse_dialogue_prefix: bool = False
     items: Optional[List[Dict[str, Any]]] = None
+    # V2.1
+    use_pronunciation_dict: bool = False
+    export_format: str = config.DEFAULT_EXPORT_FORMAT
+    mp3_bitrate: str = "128k"
+    loudnorm: bool = False
+    bgm: Optional[Dict[str, Any]] = None
+
+
+class PreviewSelectionRequest(BaseModel):
+    """局部选中试听：前文上下文由 full_text[:selection_start] 自动推导。"""
+
+    full_text: str = ""
+    selection_start: int = 0
+    selection_end: int = 0
+    voice_id: str = config.DEFAULT_VOICE_ID
+    rate: float = 1.0
+    auto_pause: bool = False
+    pause_profile: Optional[Dict[str, Any]] = None
+    preset: Optional[str] = None
+    parse_dialogue_prefix: bool = False
+    use_pronunciation_dict: bool = True
+
+
+class PronunciationRuleRequest(BaseModel):
+    id: str = ""
+    source: str = ""
+    replacement: str = ""
+    category: str = "自定义"
+    enabled: bool = True
+    case_sensitive: bool = False
+    note: str = ""
+
+
+class PronunciationTestRequest(BaseModel):
+    source: str = ""
+    replacement: str = ""
+    voice_id: str = config.DEFAULT_VOICE_ID
+    text: str = ""
+
+
+class ScenePresetRequest(BaseModel):
+    id: str = ""
+    name: str = ""
+    description: str = ""
+    settings: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +259,10 @@ def _content_type(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix == ".mp3":
         return "audio/mpeg"
+    if suffix == ".wav":
+        return "audio/wav"
+    if suffix in (".m4a", ".mp4"):
+        return "audio/mp4"
     if suffix == ".srt":
         return "application/x-subrip; charset=utf-8"
     if suffix == ".vtt":
@@ -354,6 +422,13 @@ async def health() -> Dict[str, Any]:
             "chapter_split": True,
             "batch": True,
             "prosody": True,
+            "selection_preview": True,
+            "pronunciation_dict": True,
+            "bgm_mixing": True,
+            "scene_presets": True,
+            "project_files": True,
+            "check_update": True,
+            "export_formats": list(config.EXPORT_FORMATS),
         },
         "limits": {
             "max_upload_mb": config.MAX_UPLOAD_BYTES // (1024 * 1024),
@@ -529,6 +604,261 @@ async def stats_api(payload: StatsRequest) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# V2.1：局部选中试听 / 读音词典 / BGM 曲库 / 场景预设
+# ---------------------------------------------------------------------------
+def _remove_temp(path: Path) -> None:
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+@app.post("/api/preview-selection")
+async def preview_selection(payload: PreviewSelectionRequest):
+    """试听长稿中的一小段，自动继承前文角色 / 语速 / 语气；不写历史、不落成品目录。"""
+    from .pronunciation import apply_to_segments
+    from .text_processor import merge_segments_for_synthesis
+
+    full = payload.full_text or ""
+    start = max(0, int(payload.selection_start or 0))
+    end = min(len(full), int(payload.selection_end or 0))
+    if end <= start:
+        raise HTTPException(status_code=400, detail="请先选中一段文字再试听。")
+    selected = full[start:end]
+    count = effective_char_count(selected)
+    if count == 0:
+        raise HTTPException(status_code=400, detail="选中内容中没有可朗读的文字。")
+    if count > config.SELECTION_PREVIEW_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"单次试听最多 {config.SELECTION_PREVIEW_MAX_CHARS} 字，请缩小选中范围。",
+        )
+
+    voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
+    if voice_id not in config.VOICE_MAP:
+        raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
+    profile = _resolve_pause_profile(payload)
+    ctx = extract_context_at_offset(full, start, voice_id, payload.rate)
+    use_dict = payload.use_pronunciation_dict
+
+    segments = build_segments(
+        selected,
+        auto_pause=False,
+        pause_profile=profile,
+        parse_dialogue_prefix=payload.parse_dialogue_prefix,
+        initial_context=ctx,
+    )
+    if use_dict:
+        apply_to_segments(segments, pronunciation_manager.enabled())
+    merged = merge_segments_for_synthesis(segments)
+    speech_segments = [(i, s) for i, s in enumerate(merged) if s.type == "speech"]
+    if not speech_segments:
+        raise HTTPException(status_code=400, detail="选中内容中没有可合成语音的片段。")
+
+    jobs = [
+        tts_engine.SegmentJob(
+            idx=compact,
+            text=seg.tts_text or seg.text,
+            voice_id=seg.voice_id or ctx.voice_id or voice_id,
+            rate=seg.rate or ctx.rate,
+            volume=seg.volume,
+            pitch=seg.pitch,
+        )
+        for compact, (_, seg) in enumerate(speech_segments)
+    ]
+    path_map = {g: c for c, (g, _) in enumerate(speech_segments)}
+    work_dir = config.TMP_DIR / f"selection_{uuid.uuid4().hex[:12]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    result_path = work_dir / "preview.mp3"
+    try:
+        results = await tts_engine.synthesize_segments(
+            jobs,
+            ctx.voice_id or voice_id,
+            work_dir,
+            rate=payload.rate,
+            collect_timing=False,
+        )
+        audio_paths = {g: results[c] for g, c in path_map.items() if c in results}
+        audio, _stats = await asyncio.to_thread(
+            build_track, merged, audio_paths, collect_timing=False
+        )
+        await asyncio.to_thread(export_mp3, audio, result_path)
+    except Exception as exc:  # noqa: BLE001
+        import shutil
+
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(status_code=502, detail=f"局部试听生成失败：{exc}") from exc
+
+    return FileResponse(
+        result_path,
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Context-Voice": str(ctx.voice_id or voice_id),
+        },
+        background=BackgroundTask(
+            lambda: __import__("shutil").rmtree(str(work_dir), ignore_errors=True)
+        ),
+    )
+
+
+@app.get("/api/pronunciation")
+async def pronunciation_list() -> Dict[str, Any]:
+    rules = pronunciation_manager.list_dicts()
+    return {
+        "rules": rules,
+        "total": len(rules),
+        "enabled_count": sum(1 for r in rules if r.get("enabled")),
+    }
+
+
+@app.post("/api/pronunciation")
+async def pronunciation_upsert(payload: PronunciationRuleRequest) -> Dict[str, Any]:
+    try:
+        rule = pronunciation_manager.upsert(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"rule": rule.to_dict(), "saved": True}
+
+
+@app.delete("/api/pronunciation/{rule_id}")
+async def pronunciation_delete(rule_id: str) -> Dict[str, Any]:
+    if not pronunciation_manager.delete(rule_id):
+        raise HTTPException(status_code=404, detail="词典规则不存在。")
+    return {"deleted": True, "id": rule_id}
+
+
+@app.post("/api/pronunciation/import")
+async def pronunciation_import(file: UploadFile = File(...)) -> Dict[str, Any]:
+    name = (file.filename or "").lower()
+    ext = Path(name).suffix.lower()
+    if ext not in (".json", ".csv"):
+        raise HTTPException(status_code=400, detail="仅支持导入 .json / .csv 词典。")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="导入文件为空。")
+    try:
+        added = pronunciation_manager.import_rules(
+            raw.decode("utf-8-sig", errors="replace"), fmt=ext.lstrip(".")
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"imported": added, "total": len(pronunciation_manager.list())}
+
+
+@app.get("/api/pronunciation/export")
+async def pronunciation_export(
+    fmt: str = Query(default="json", alias="format"),
+) -> Response:
+    fmt = (fmt or "json").lower()
+    if fmt not in ("json", "csv"):
+        raise HTTPException(status_code=400, detail="仅支持导出 json / csv。")
+    content = pronunciation_manager.export(fmt=fmt)
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8" if fmt == "csv" else "application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename*=UTF-8''{_quote('pronunciation_dict.' + fmt)}"
+            )
+        },
+    )
+
+
+@app.post("/api/pronunciation/test")
+async def pronunciation_test(payload: PronunciationTestRequest):
+    """用当前播音员念出替换后的效果（不入库、不落历史）。"""
+    from .pronunciation import PronunciationRule, apply_pronunciation_dict
+
+    voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
+    if voice_id not in config.VOICE_MAP:
+        raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
+    source = (payload.source or "").strip()
+    sample = (payload.text or source).strip()
+    if not sample:
+        raise HTTPException(status_code=400, detail="请输入要测试的原词。")
+    rule = PronunciationRule(
+        id="test",
+        source=source or sample,
+        replacement=payload.replacement or "",
+        enabled=True,
+    )
+    tts_text = apply_pronunciation_dict(sample, [rule]) if rule.replacement else sample
+    work_dir = config.TMP_DIR / f"pron_test_{uuid.uuid4().hex[:10]}"
+    dest = work_dir / "test.mp3"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        await tts_engine.synthesize_to_file(tts_text, voice_id, dest)
+    except Exception as exc:  # noqa: BLE001
+        import shutil
+
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(status_code=502, detail=f"读音试听失败：{exc}") from exc
+    return FileResponse(
+        dest,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store", "X-TTS-Text": _quote(tts_text)},
+        background=BackgroundTask(
+            lambda: __import__("shutil").rmtree(str(work_dir), ignore_errors=True)
+        ),
+    )
+
+
+@app.get("/api/bgm")
+async def bgm_list() -> Dict[str, Any]:
+    tracks = bgm_manager.list()
+    return {"tracks": tracks, "total": len(tracks)}
+
+
+@app.post("/api/bgm/upload")
+async def bgm_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
+    data = await file.read()
+    try:
+        track = bgm_manager.upload(file.filename or "bgm", data)
+    except BGMError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    return {"track": track, "uploaded": True}
+
+
+@app.get("/api/bgm/{bgm_id}/audio")
+async def bgm_audio(request: Request, bgm_id: str):
+    path = bgm_manager.audio_path(bgm_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="背景音乐不存在。")
+    return _stream_file(request, path, download=False)
+
+
+@app.delete("/api/bgm/{bgm_id}")
+async def bgm_delete(bgm_id: str) -> Dict[str, Any]:
+    if not bgm_manager.delete(bgm_id):
+        raise HTTPException(status_code=404, detail="背景音乐不存在。")
+    return {"deleted": True, "id": bgm_id}
+
+
+@app.get("/api/presets")
+async def presets_list() -> Dict[str, Any]:
+    items = preset_manager.list()
+    return {"presets": items, "total": len(items)}
+
+
+@app.post("/api/presets")
+async def presets_save(payload: ScenePresetRequest) -> Dict[str, Any]:
+    try:
+        preset = preset_manager.save(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"preset": preset, "saved": True}
+
+
+@app.delete("/api/presets/{preset_id}")
+async def presets_delete(preset_id: str) -> Dict[str, Any]:
+    if not preset_manager.delete(preset_id):
+        raise HTTPException(status_code=400, detail="内置预设不可删除，或自定义预设不存在。")
+    return {"deleted": True, "id": preset_id}
+
+
+# ---------------------------------------------------------------------------
 # 合成任务
 # ---------------------------------------------------------------------------
 @app.post("/api/synthesize")
@@ -571,12 +901,18 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
             generate_subtitles=payload.generate_subtitles,
             split_by_chapter=payload.split_by_chapter,
             parse_dialogue_prefix=payload.parse_dialogue_prefix,
+            use_pronunciation_dict=payload.use_pronunciation_dict,
+            export_format=payload.export_format,
+            mp3_bitrate=payload.mp3_bitrate,
+            loudnorm=payload.loudnorm,
+            bgm=payload.bgm,
         )
     )
+    ext = config.export_extension(payload.export_format)
     return {
         "task_id": state.task_id,
         "status": state.status,
-        "filename": f"{filename}.mp3" if not filename.endswith(".mp3") else filename,
+        "filename": f"{filename}{ext}" if not filename.lower().endswith(ext) else filename,
         "total_segments": stats["speech_segment_count"],
         "estimated_seconds": stats["estimated_seconds"],
         "generate_subtitles": payload.generate_subtitles,
@@ -877,6 +1213,11 @@ async def batch_start(payload: BatchStartRequest) -> Dict[str, Any]:
             "pause_profile": profile,
             "generate_subtitles": payload.generate_subtitles,
             "parse_dialogue_prefix": payload.parse_dialogue_prefix,
+            "use_pronunciation_dict": payload.use_pronunciation_dict,
+            "export_format": payload.export_format,
+            "mp3_bitrate": payload.mp3_bitrate,
+            "loudnorm": payload.loudnorm,
+            "bgm": payload.bgm,
         },
     )
     asyncio.create_task(batch_manager.run(batch))
@@ -1014,6 +1355,16 @@ async def desktop_info() -> Dict[str, Any]:
         }
     )
     return info
+
+
+@app.get("/api/desktop/check-update")
+async def desktop_check_update() -> Dict[str, Any]:
+    """检查 GitHub Releases 最新版本；网络不可达时优雅降级，不抛 500。"""
+    return await asyncio.to_thread(
+        update_checker.check_update,
+        config.VERSION,
+        timeout=config.UPDATE_CHECK_TIMEOUT_SECONDS,
+    )
 
 
 @app.post("/api/desktop/open-folder")
