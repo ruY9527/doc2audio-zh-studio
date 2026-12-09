@@ -337,20 +337,19 @@ class TestBGMMixing:
         assert magic in head
 
     def test_mp3_bitrates_are_distinct(self, tmp_path):
-        audio_merger.ensure_ffmpeg()
+        exe = audio_merger.ensure_ffmpeg()
         audio = audio_merger.make_silence(2500)
         files = [
             audio_merger.export_mp3(audio, tmp_path / f"b{b}.mp3", b)
             for b in ("128k", "192k", "320k")
         ]
         reported = []
-        exe = str(config.BUNDLED_FFMPEG)
         for path in files:
             import subprocess
 
             proc = subprocess.run(
                 [exe, "-hide_banner", "-i", str(path), "-f", "null", "-"],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             line = next((l for l in proc.stderr.splitlines() if "Audio: mp3" in l), "")
             reported.append(line)

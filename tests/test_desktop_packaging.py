@@ -203,7 +203,8 @@ class TestNoWindow:
 # ============================================================
 class TestDesktopApi:
     @pytest.fixture(scope="class")
-    def client(self):
+    @classmethod
+    def client(cls):
         from fastapi.testclient import TestClient
 
         with TestClient(backend_main.app) as c:
