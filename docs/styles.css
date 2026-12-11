@@ -2020,3 +2020,75 @@ input { font: inherit; }
   }
   .reveal { opacity: 1; transform: none; }
 }
+
+/* ---------------------------- 17. 多平台下载切换（V2.2） ---------------------------- */
+.hero__dlswitch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 16px;
+  font-size: 12.5px;
+}
+.hero__dl-hint { color: var(--fg-4); }
+.hero__dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+  background: var(--bg-glass);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+.hero__dl-btn:hover {
+  color: var(--brand-2);
+  border-color: var(--brand-2);
+  background: var(--bg-elev);
+}
+
+.dl-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 20px;
+}
+.dl-tabs__lead { font-size: 12.5px; color: var(--fg-4); margin-right: 2px; }
+.dl-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-3);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: all var(--t-fast);
+}
+.dl-tab:hover { color: var(--fg); border-color: var(--line-strong); }
+.dl-tab.is-active {
+  color: #fff;
+  background: var(--grad-brand);
+  border-color: transparent;
+  box-shadow: var(--shadow-brand);
+}
+.dl__picked {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: #fff;
+  background: var(--green);
+}

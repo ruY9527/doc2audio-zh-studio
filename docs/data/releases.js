@@ -20,11 +20,62 @@
  * ========================================================================== */
 window.RELEASES = [
   {
+    version: "2.2.0",
+    date: "2026-12-10",
+    title: "全平台与团队部署版：macOS / Linux 桌面端，Docker 一条命令全组共用",
+    type: "major",
+    tag: "Latest",
+    summary:
+      "把桌面端从 Windows 拓展到 macOS（.app / .dmg）与 Linux（.tar.gz / AppImage），并补上 Docker 局域网部署与三端并行自动发版，官网也会自动识别访客系统推荐下载。",
+    items: [
+      {
+        type: "feature",
+        text: "新增 macOS 桌面版：标准 .app 与 .dmg，原生 WKWebView 窗口，支持 Apple Silicon；图标单独生成 .icns。"
+      },
+      {
+        type: "feature",
+        text: "新增 Linux 桌面版：.tar.gz 解压即用，装了 appimagetool 时另出单文件 .AppImage；缺少 WebKitGTK 时自动改用系统默认浏览器。"
+      },
+      {
+        type: "feature",
+        text: "新增 Docker / Docker Compose 部署：python:3.12-slim 镜像、HEALTHCHECK、挂载 ./data 持久化，可选 DOC2AUDIO_ACCESS_TOKEN 内网口令。"
+      },
+      {
+        type: "feature",
+        text: "新增跨平台单实例保护：Windows 保持 CreateMutexW 命名互斥锁，macOS / Linux 改用 fcntl.flock 文件排他锁，锁内记录 PID 与端口，二次启动直接把浏览器指向运行中的实例。"
+      },
+      {
+        type: "improve",
+        text: "系统交互全面平台化：打开目录走 explorer / open / xdg-open；定位文件走 explorer /select、Finder open -R、nautilus --select 或 dbus-send，失败退到父目录；Docker 模式下返回友好提示并由前端隐藏按钮。"
+      },
+      {
+        type: "improve",
+        text: "用户数据目录三端分开落盘：macOS 固定 ~/Library/Application Support/Doc2AudioStudio/data，Linux 走 XDG_DATA_HOME，Windows 保持便携 / LocalAppData 自动切换，DOC2AUDIO_DATA_DIR 始终最高优先。"
+      },
+      {
+        type: "feature",
+        text: "macOS 接入系统自带 textutil，零依赖把旧版 .doc 转成 .docx；企业内网无需安装 Word 或 LibreOffice。"
+      },
+      {
+        type: "improve",
+        text: "GitHub Actions 升级为三端并行矩阵构建（Windows / macOS / Linux）+ 统一发布，附件统一 ASCII 命名并附 SHA256SUMS.txt。"
+      },
+      {
+        type: "improve",
+        text: "官网首屏主下载按钮自动识别访客系统（Windows / macOS / Linux），下载中心可按平台切换，并新增 Docker 一键命令卡片。"
+      }
+    ],
+    notes: [
+      "100% 向后兼容 V1.0 ~ V2.1：旧 API、历史记录、.d2a 工程与 Windows 绿色包均可直接升级使用。",
+      "Windows 体验零回退：无黑框（CREATE_NO_WINDOW）、单实例互斥与 Inno Setup 安装包行为保持不变。"
+    ]
+  },
+  {
     version: "2.1.0",
     date: "2026-12-08",
     title: "精调效率与广播级成品版：选中即试听，读不错、配得上、导得出",
     type: "feature",
-    tag: "Latest",
+    tag: "",
     summary:
       "在 v2.0 的多角色与精准字幕之上，补齐长稿精调的四块拼图：局部选中试听、读音词典音字分离、BGM 混音闪避与响度均衡、预设工程与多格式导出。",
     items: [
@@ -183,7 +234,7 @@ window.RELEASES = [
  * 新版本模板 —— 复制这一整块到 window.RELEASES 数组的最前面
  * --------------------------------------------------------------------------
   {
-    version: "2.1.0",
+    version: "2.2.0",
     date: "2026-12-20",
     title: "一句话说清这一版的主题",
     type: "feature",

@@ -23,7 +23,10 @@ window.ROADMAP = {
         { title: "局部选中段落快捷试听", desc: "框住一段即可继承前文音色与语气试听，支持 Ctrl+Shift+P", version: "v2.1" },
         { title: "自定义读音词典", desc: "英文缩写与多音字纠偏，音字分离确保字幕永远是原文", version: "v2.1" },
         { title: "BGM 混音与人声闪避", desc: "自动循环、淡入淡出、-16 LUFS 响度均衡与毫秒级字幕对齐", version: "v2.1" },
-        { title: "场景预设与 .d2a 工程", desc: "3 套内置预设 + 自定义保存、工程文件与自动草稿恢复", version: "v2.1" }
+        { title: "场景预设与 .d2a 工程", desc: "3 套内置预设 + 自定义保存、工程文件与自动草稿恢复", version: "v2.1" },
+        { title: "macOS / Linux 桌面版", desc: "复用同一套前端与引擎：macOS .app / .dmg（WKWebView），Linux .tar.gz / AppImage", version: "v2.2" },
+        { title: "Docker / 局域网团队部署", desc: "一条 docker compose 命令起服务，./data 持久化，可选内网访问口令", version: "v2.2" },
+        { title: "三端自动发布与官网智能下载", desc: "Actions 并行构建三端 Release，官网按访客系统自动推荐下载", version: "v2.2" }
       ]
     },
     {
@@ -52,10 +55,6 @@ window.ROADMAP = {
         {
           title: "更多专业格式导出",
           desc: ".wav 无损、.m4b 有声书分章，以及带章节标记的成品包"
-        },
-        {
-          title: "macOS / Linux 桌面版",
-          desc: "复用同一套前端与引擎，补齐跨平台打包链路"
         }
       ]
     }

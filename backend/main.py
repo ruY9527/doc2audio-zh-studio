@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import mimetypes
 import os
+import shutil
 import subprocess
 import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from starlette.background import BackgroundTask
 
@@ -22,7 +25,14 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel, Field
 
 from . import config, subtitle_generator, tts_engine, update_checker
@@ -90,6 +100,107 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ---------------------------------------------------------------------------
+# 可选访问口令（Docker / 局域网部署）
+# ---------------------------------------------------------------------------
+_ACCESS_COOKIE = "d2a_access"
+_ACCESS_COOKIE_MAX_AGE = 7 * 24 * 3600
+#: 免密放行的路径：健康检查（容器探活）与图标
+_ACCESS_PUBLIC_PATHS = {"/api/health", "/favicon.ico"}
+
+
+def _strip_token(url: str) -> str:
+    """把 URL 里的 ``token`` 查询参数摘掉，避免出现在地址栏与历史记录里。"""
+    parts = urlsplit(url)
+    pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "token"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), parts.fragment))
+
+
+def access_login_html(error: str = "") -> str:
+    """口令输入页（不依赖前端构建，内联样式即可）。"""
+    tip = (
+        f'<p class="err">{error}</p>'
+        if error
+        else '<p class="tip">这是一台团队共享的语音工坊服务器，输入访问口令后即可开始使用。</p>'
+    )
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>需要访问口令 · 中文语音工坊</title>
+<style>
+  :root {{ color-scheme: light; }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#f5f7fa; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+         color:#1f2937; }}
+  .card {{ width:min(92vw,380px); padding:36px 32px; background:#fff; border-radius:18px;
+           box-shadow:0 18px 48px rgba(37,99,235,.12); text-align:center; }}
+  h1 {{ margin:0 0 6px; font-size:18px; }}
+  .sub {{ margin:0 0 22px; font-size:12.5px; color:#8a94a6; }}
+  p.tip {{ font-size:13px; color:#56617a; line-height:1.7; }}
+  p.err {{ font-size:13px; color:#d9534f; }}
+  input {{ width:100%; padding:11px 13px; border:1px solid #dbe3ef; border-radius:10px;
+           font-size:14px; outline:none; }}
+  input:focus {{ border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,.12); }}
+  button {{ width:100%; margin-top:14px; padding:11px 0; border:0; border-radius:10px;
+            background:#2563eb; color:#fff; font-size:14px; font-weight:600; cursor:pointer; }}
+  button:hover {{ background:#1d4fd8; }}
+  .foot {{ margin-top:14px; font-size:11.5px; color:#9aa4b6; }}
+</style></head>
+<body><div class="card">
+  <h1>中文语音工坊 · Doc2Audio</h1>
+  <p class="sub">团队共享服务器</p>
+  {tip}
+  <form method="get" action="">
+    <input type="password" name="token" placeholder="请输入访问口令" autocomplete="current-password" autofocus />
+    <button type="submit">进入工作台</button>
+  </form>
+  <p class="foot">口令由部署者通过环境变量 DOC2AUDIO_ACCESS_TOKEN 设置</p>
+</div></body></html>"""
+
+
+@app.middleware("http")
+async def access_guard(request: Request, call_next):
+    """设置了 ``DOC2AUDIO_ACCESS_TOKEN`` 时，对页面与 API 做一次口令校验。
+
+    口令可通过 ``?token=``（只在首次跳转时出现）、``X-Access-Token`` 请求头
+    或 ``d2a_access`` Cookie 提供；留空则完全跳过，本机与旧版行为不变。
+    """
+    token = config.ACCESS_TOKEN
+    if not token:
+        return await call_next(request)
+
+    path = request.url.path
+    if path in _ACCESS_PUBLIC_PATHS:
+        return await call_next(request)
+
+    query_token = request.query_params.get("token")
+    provided = (
+        query_token
+        or request.headers.get("x-access-token")
+        or request.cookies.get(_ACCESS_COOKIE)
+    )
+    if provided and hmac.compare_digest(str(provided), token):
+        if query_token:
+            response = RedirectResponse(url=_strip_token(str(request.url)), status_code=302)
+            response.set_cookie(
+                _ACCESS_COOKIE,
+                token,
+                max_age=_ACCESS_COOKIE_MAX_AGE,
+                httponly=True,
+                samesite="lax",
+            )
+            return response
+        return await call_next(request)
+
+    if path.startswith("/api/"):
+        return JSONResponse(
+            {"detail": "需要访问口令：请在页面输入，或请求头带上 X-Access-Token。"},
+            status_code=401,
+        )
+    return HTMLResponse(access_login_html(), status_code=401)
 
 
 # ---------------------------------------------------------------------------
@@ -410,6 +521,7 @@ async def health() -> Dict[str, Any]:
             "doc": doc_backend["available"],
             "doc_engine": doc_backend["engine"],
             "word": doc_backend["word"],
+            "textutil": bool(doc_backend.get("textutil")),
             "libreoffice": doc_backend["libreoffice"],
             "pptx": True,
             "pdf": True,
@@ -1305,6 +1417,69 @@ _DESKTOP_CATEGORIES = {
     "archive": "ARCHIVE_DIR",
 }
 
+#: Docker / 远程部署下统一的中文提示，前端也会依据 can_open_local_folder 隐藏按钮
+_REMOTE_FOLDER_HINT = (
+    "当前为容器/服务器部署模式，无法打开访客本地的资源管理器，"
+    "请直接使用网页上的下载按钮获取文件。"
+)
+
+
+def desktop_platform_id() -> str:
+    """当前桌面平台标识；每次调用都重新读 ``sys.platform``，方便测试模拟三端。"""
+    return config.detect_platform_id()
+
+
+def build_open_folder_command(
+    target: Path, platform_id: Optional[str] = None
+) -> Optional[List[str]]:
+    """拼装「打开目录」命令。
+
+    Windows 返回 ``None``，由调用方走 ``os.startfile`` / ``explorer``；
+    macOS 用 ``open``，Linux 用 ``xdg-open``。
+    """
+    pid = platform_id or desktop_platform_id()
+    if pid == "macos":
+        return ["open", str(target)]
+    if pid == "linux":
+        return ["xdg-open", str(target)]
+    return None
+
+
+def build_reveal_command(
+    path: Path,
+    platform_id: Optional[str] = None,
+    which: Optional[Any] = None,
+) -> Optional[List[str]]:
+    """拼装「在文件管理器中选中该文件」命令。
+
+    Windows 返回 ``None``（走 ``explorer /select,``）；macOS 用 ``open -R``
+    由 Finder 直接高亮；Linux 依次尝试 nautilus / dolphin / nemo 的
+    ``--select``，再退到 ``dbus-send`` 的 FileManager1 接口，最后才
+    ``xdg-open`` 打开父目录。
+    """
+    pid = platform_id or desktop_platform_id()
+    finder = which or shutil.which
+    if pid == "macos":
+        return ["open", "-R", str(path)]
+    if pid != "linux":
+        return None
+
+    for name in ("nautilus", "dolphin", "nemo"):
+        if finder(name):
+            return [name, "--select", str(path)]
+    if finder("dbus-send"):
+        return [
+            "dbus-send",
+            "--session",
+            "--print-reply",
+            "--dest=org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+            f"array:string:{path.as_uri()}",
+            "string:",
+        ]
+    return ["xdg-open", str(path.parent)]
+
 
 def _resolve_inside_data(candidate: Path) -> Optional[Path]:
     """把候选路径解析为绝对路径，并确认它确实落在 BASE_DIR 之内。
@@ -1373,6 +1548,9 @@ async def desktop_open_folder(payload: Dict[str, Any]) -> Dict[str, Any]:
     attr = _DESKTOP_FOLDERS.get(target)
     if attr is None:
         raise HTTPException(status_code=400, detail="未知的目标目录。")
+    if config.IS_DOCKER:
+        raise HTTPException(status_code=400, detail=_REMOTE_FOLDER_HINT)
+
     folder = getattr(config, attr)
     resolved = _resolve_inside_data(Path(folder))
     if resolved is None:
@@ -1382,16 +1560,29 @@ async def desktop_open_folder(payload: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"无法创建目录：{exc}") from exc
 
-    if os.name != "nt":
-        raise HTTPException(status_code=400, detail="该功能仅在 Windows 桌面版可用。")
+    platform_id = desktop_platform_id()
+    command = build_open_folder_command(resolved, platform_id)
     try:
-        if target == "data":
-            os.startfile(str(resolved))  # type: ignore[attr-defined]
+        if command is None:
+            # Windows：数据目录用 shell 打开，其余目录交给 explorer
+            if os.name != "nt" or not hasattr(os, "startfile"):
+                raise HTTPException(status_code=400, detail="当前系统不支持打开本地目录。")
+            if target == "data":
+                os.startfile(str(resolved))  # type: ignore[attr-defined]
+            else:
+                run_hidden(["explorer", str(resolved)])
         else:
-            run_hidden(["explorer", str(resolved)])
+            subprocess.Popen(command, **no_window_kwargs())  # noqa: S603 - 命令与路径均已校验
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"无法打开目录：{exc}") from exc
-    return {"opened": True, "target": target, "path": str(resolved)}
+    return {
+        "opened": True,
+        "target": target,
+        "path": str(resolved),
+        "platform": platform_id,
+    }
 
 
 @app.post("/api/desktop/reveal-file")
@@ -1403,6 +1594,8 @@ async def desktop_reveal_file(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="未知的文件类别。")
     if not filename:
         raise HTTPException(status_code=400, detail="缺少文件名。")
+    if config.IS_DOCKER:
+        raise HTTPException(status_code=400, detail=_REMOTE_FOLDER_HINT)
 
     base = getattr(config, attr)
     path = _safe_child(base, filename)
@@ -1412,21 +1605,41 @@ async def desktop_reveal_file(payload: Dict[str, Any]) -> Dict[str, Any]:
     if resolved is None:
         raise HTTPException(status_code=400, detail="目标路径不在允许的数据目录内。")
 
-    if os.name != "nt":
-        raise HTTPException(status_code=400, detail="该功能仅在 Windows 桌面版可用。")
+    platform_id = desktop_platform_id()
+    command = build_reveal_command(resolved, platform_id)
     try:
-        quoted = str(resolved).replace('"', "")
-        subprocess.Popen(  # noqa: S603 - 参数已固定，路径已校验
-            f'explorer /select,"{quoted}"',
-            shell=False,
-            **no_window_kwargs(),
-        )
-    except Exception:
-        try:
-            run_hidden(["explorer", f"/select,{resolved}"])
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"无法定位文件：{exc}") from exc
-    return {"revealed": True, "category": category, "path": str(resolved)}
+        if command is None:
+            if os.name != "nt":
+                raise HTTPException(status_code=400, detail="当前系统不支持定位本地文件。")
+            quoted = str(resolved).replace('"', "")
+            subprocess.Popen(  # noqa: S603 - 参数已固定，路径已校验
+                f'explorer /select,"{quoted}"',
+                shell=False,
+                **no_window_kwargs(),
+            )
+        elif platform_id == "linux":
+            # nautilus --select / dbus-send 在部分桌面环境下会静默失败，
+            # 失败时退到打开父目录，至少把用户带到文件旁边。
+            if command[0] == "xdg-open":
+                subprocess.Popen(command, **no_window_kwargs())  # noqa: S603
+            else:
+                done = subprocess.run(command, **no_window_kwargs(), timeout=8, check=False)
+                if done.returncode != 0:
+                    subprocess.Popen(  # noqa: S603
+                        ["xdg-open", str(resolved.parent)], **no_window_kwargs()
+                    )
+        else:
+            subprocess.Popen(command, **no_window_kwargs())  # noqa: S603
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"无法定位文件：{exc}") from exc
+    return {
+        "revealed": True,
+        "category": category,
+        "path": str(resolved),
+        "platform": platform_id,
+    }
 
 
 # ---------------------------------------------------------------------------

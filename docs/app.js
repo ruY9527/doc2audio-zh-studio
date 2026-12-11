@@ -859,66 +859,269 @@
       '<path d="M12 3.2v10.6m0 0 3.8-3.8M12 13.8 8.2 10M4.4 16.6v2.2a1 1 0 0 0 1 1h13.2a1 1 0 0 0 1-1v-2.2"/>',
     installer:
       '<rect x="3" y="4" width="18" height="16" rx="2.4"/><path d="M3 9h18M7.4 6.6h.01M10.2 6.6h.01"/>',
+    macos:
+      '<path d="M16.2 12.6c0-2 1.6-3 1.7-3.1-.9-1.4-2.4-1.6-2.9-1.6-1.2-.1-2.3.7-2.9.7-.6 0-1.5-.7-2.5-.7-1.3 0-2.5.8-3.2 2-1.4 2.4-.4 5.9 1 7.8.7.9 1.4 1.9 2.4 1.9s1.3-.6 2.5-.6 1.5.6 2.5.6 1.7-.9 2.3-1.8c.7-1 1-2 1-2-.1 0-2.4-1-2.4-3.2Z"/><path d="M14.3 6.6c.5-.6.9-1.5.8-2.4-.8 0-1.8.5-2.4 1.2-.5.5-.9 1.4-.8 2.3.9.1 1.8-.5 2.4-1.1Z"/>',
+    linux:
+      '<path d="M9.4 9.2c0-2.2.9-3.6 2.6-3.6s2.6 1.4 2.6 3.6v2.1c0 1.5.7 2.3 1.6 3.4.9 1 1.4 1.9 1.4 2.7 0 1.4-1.3 2.4-3.1 2.4h-5c-1.8 0-3.1-1-3.1-2.4 0-.8.5-1.7 1.4-2.7.9-1.1 1.6-1.9 1.6-3.4Z"/><path d="M10.3 9.1h.01M13.7 9.1h.01M11 12.4h2"/>',
+    docker:
+      '<rect x="3.4" y="10.4" width="3" height="3" rx=".4"/><rect x="7.4" y="10.4" width="3" height="3" rx=".4"/><rect x="11.4" y="10.4" width="3" height="3" rx=".4"/><rect x="7.4" y="6.6" width="3" height="3" rx=".4"/><rect x="11.4" y="6.6" width="3" height="3" rx=".4"/><path d="M3.4 13.4h13.2c1.4 0 2.6-.7 3.2-1.9-1 .1-2 .5-2.6 1.2"/><path d="M4.6 16c1.6 2.6 4.2 3.4 6.6 3.4 3.6 0 6.6-1.8 8.2-5.2"/>',
     source:
       '<path d="m8.6 8.4-4.4 3.6 4.4 3.6M15.4 8.4l4.4 3.6-4.4 3.6M13.4 5.2l-2.8 13.6"/>'
   };
 
+  var DL_FALLBACK_PLATFORMS = [
+    { id: "windows", os: "windows", label: "Windows", emoji: "🪟", primary: "portable" },
+    { id: "macos", os: "macos", label: "macOS", emoji: "🍎", primary: "macos" },
+    { id: "linux", os: "linux", label: "Linux", emoji: "🐧", primary: "linux" },
+    { id: "docker", os: "server", label: "Docker / 内网", emoji: "🐳", primary: "docker" },
+    { id: "source", os: "any", label: "源码", emoji: "🧑‍💻", primary: "source" }
+  ];
+
+  var dlState = { os: "", tab: "" };
+
+  function dlConfig() {
+    return CFG.downloads || {};
+  }
+
+  function dlPlatforms() {
+    var d = dlConfig();
+    return Array.isArray(d.platforms) && d.platforms.length ? d.platforms : DL_FALLBACK_PLATFORMS;
+  }
+
+  function dlOrder() {
+    var d = dlConfig();
+    return Array.isArray(d.order) && d.order.length
+      ? d.order
+      : ["portable", "installer", "macos", "linux", "docker", "source"];
+  }
+
+  /** 访客系统识别：优先 userAgentData，其次 platform / userAgent */
+  function detectVisitorOS() {
+    var data = navigator.userAgentData;
+    var platform = String((data && data.platform) || navigator.platform || "").toLowerCase();
+    var ua = String(navigator.userAgent || "").toLowerCase();
+
+    if (/mac|iphone|ipad|ipod/.test(platform) || /mac os x|iphone|ipad/.test(ua)) return "macos";
+    if (/win/.test(platform) || /windows/.test(ua)) return "windows";
+    if (/linux|x11|ubuntu|fedora/.test(platform) || /linux/.test(ua)) return "linux";
+    return "windows";
+  }
+
+  function currentOS() {
+    return dlState.os || detectVisitorOS();
+  }
+
+  function dlPlatform(id) {
+    var list = dlPlatforms();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return list[i];
+    }
+    return null;
+  }
+
+  function platformIdForOS(os) {
+    var list = dlPlatforms();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].os === os) return list[i].id;
+    }
+    return "windows";
+  }
+
+  function activePlatformId() {
+    return dlState.tab || platformIdForOS(currentOS());
+  }
+
+  /** 首屏该主推哪张卡：用户手动选过就跟着走，否则按访客系统 */
+  function heroKey() {
+    if (dlState.tab && dlState.tab !== "all") {
+      var picked = dlPlatform(dlState.tab);
+      if (picked) return picked.primary || picked.id;
+    }
+    return primaryKeyFor(currentOS());
+  }
+
+  /** 当前系统对应的主推卡片 key（windows → portable 等） */
+  function primaryKeyFor(os) {
+    var list = dlPlatforms();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].os === os) return list[i].primary || list[i].id;
+    }
+    return "portable";
+  }
+
+  function platformLabelFor(os) {
+    var list = dlPlatforms();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].os === os) return list[i].label;
+    }
+    return "Windows";
+  }
+
+  function dlHref(key) {
+    var d = dlConfig();
+    var c = d[key];
+    if (!c) return tpl(d.fallbackUrl || "");
+    return c.urlTemplate ? tpl(c.urlTemplate) : tpl(d.fallbackUrl || "");
+  }
+
+  /** 首屏主按钮 &「其他系统」快捷入口 */
+  function renderHeroDownload() {
+    var btn = $("#heroDownload");
+    if (!btn) return;
+    var d = dlConfig();
+    var key = heroKey();
+    var card = d[key] || d.portable || {};
+    var label = $("#heroDownloadLabel");
+    var cta = card.cta || ("下载 " + (card.platform || "最新") + " 版");
+
+    if (label) label.textContent = cta;
+
+    if (key === "docker" || key === "source") {
+      btn.setAttribute("href", "#download");
+      btn.removeAttribute("target");
+      btn.removeAttribute("rel");
+    } else {
+      btn.setAttribute("href", dlHref(key));
+      btn.setAttribute("target", "_blank");
+      btn.setAttribute("rel", "noopener");
+    }
+
+    var host = $("#heroDlSwitch");
+    if (!host) return;
+    var others = dlPlatforms().filter(function (p) {
+      return (p.primary || p.id) !== key;
+    });
+    var hint = dlState.tab && dlState.tab !== "all"
+      ? "已切换到 " + (dlPlatform(dlState.tab) || {}).label
+      : esc(platformLabelFor(currentOS())) + " 已为你选好";
+    host.innerHTML =
+      '<span class="hero__dl-hint">' + hint + " · 其他系统：</span>" +
+      others
+        .map(function (p) {
+          return (
+            '<button class="hero__dl-btn" type="button" data-dl-os="' + esc(p.id) + '">' +
+            esc(p.emoji || "") + " " + esc(p.label) +
+            "</button>"
+          );
+        })
+        .join("");
+
+    $$("[data-dl-os]", host).forEach(function (b) {
+      b.addEventListener("click", function () {
+        selectDownloadOS(b.getAttribute("data-dl-os"));
+        goAnchor("#download");
+      });
+    });
+  }
+
+  function selectDownloadOS(id) {
+    var p = dlPlatform(id);
+    dlState.tab = id;
+    if (p && p.os && p.os !== "any") dlState.os = p.os;
+    renderDownloads();
+    renderHeroDownload();
+  }
+
+  function downloadCardHtml(key, os) {
+    var d = dlConfig();
+    var c = d[key];
+    if (!c) return "";
+
+    var isPrimary = key === primaryKeyFor(os);
+    var meta = (c.meta || []).map(function (m) { return "<span>" + esc(m) + "</span>"; }).join("");
+    var action;
+
+    if (c.command) {
+      var cmd = tpl(c.command);
+      var repoUrl = "https://github.com/" + (CFG.githubRepo || "");
+      action =
+        '<div class="dl__cmd"><code>' + esc(cmd) + "</code>" +
+        '<button class="dl__copy" type="button" data-copy-cmd aria-label="复制命令" title="复制命令">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.5 15H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v.5"/></svg></button></div>' +
+        '<a class="btn btn--outline btn--block dl__cta" href="' + esc(repoUrl) +
+        '" target="_blank" rel="noopener">打开仓库</a>';
+    } else {
+      action =
+        '<a class="btn ' + (isPrimary ? "btn--primary" : "btn--outline") + ' btn--block dl__cta" href="' +
+        esc(dlHref(key)) + '" target="_blank" rel="noopener" data-dl="' + esc(key) + '">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+        'stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 17.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"/></svg>' +
+        "<span>" + esc(c.cta || "下载") + "</span></a>";
+    }
+
+    return (
+      '<article class="dl' + (isPrimary ? " dl--primary" : "") + ' reveal">' +
+      (isPrimary ? '<span class="dl__picked">你的系统</span>' : "") +
+      '<div class="dl__head">' +
+      '<span class="dl__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      (DL_ICONS[key] || DL_ICONS.portable) + "</svg></span>" +
+      '<span class="dl__label">' + esc(c.label) + "</span>" +
+      (c.badge ? '<span class="dl__badge">' + esc(c.badge) + "</span>" : "") +
+      "</div>" +
+      '<p class="dl__desc">' + esc(c.desc) + "</p>" +
+      (meta ? '<div class="dl__meta">' + meta + "</div>" : "") +
+      action +
+      "</article>"
+    );
+  }
+
+  function renderDlTabs(os) {
+    var host = $("#dlTabs");
+    if (!host) return;
+    var activeId = dlState.tab || platformIdForOS(os);
+    var tabs = [{ id: "all", label: "全部", emoji: "" }].concat(dlPlatforms());
+    host.innerHTML =
+      '<span class="dl-tabs__lead">按系统筛选</span>' +
+      tabs
+        .map(function (t) {
+          var on = activeId === t.id;
+          return (
+            '<button class="dl-tab' + (on ? " is-active" : "") + '" type="button" ' +
+            'data-dl-tab="' + esc(t.id) + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+            (t.emoji ? esc(t.emoji) + " " : "") + esc(t.label) +
+            "</button>"
+          );
+        })
+        .join("");
+
+    $$("[data-dl-tab]", host).forEach(function (b) {
+      b.addEventListener("click", function () {
+        selectDownloadOS(b.getAttribute("data-dl-tab"));
+      });
+    });
+  }
+
   function renderDownloads() {
     var host = $("#dlGrid");
-    var d = CFG.downloads;
+    var d = dlConfig();
     if (!host || !d) return;
 
-    var order = ["portable", "installer", "source"];
-    var html = order.map(function (key) {
+    var os = currentOS();
+    renderDlTabs(os);
+
+    var activeTab = dlState.tab || platformIdForOS(os);
+    var order = dlOrder();
+    var keys = order.filter(function (key) {
+      if (activeTab === "all" || !activeTab) return true;
       var c = d[key];
-      if (!c) return "";
-      var isPrimary = key === "portable";
-      var href = c.urlTemplate ? tpl(c.urlTemplate) : tpl(d.fallbackUrl || "");
-      var meta = (c.meta || []).map(function (m) { return "<span>" + esc(m) + "</span>"; }).join("");
+      if (!c) return false;
+      return c.platform === activeTab || (c.platform === "any" && activeTab === "source");
+    });
+    // 任何一个 tab 至少留一张卡片，避免空屏
+    if (!keys.length) keys = order.filter(function (key) { return !!d[key]; });
 
-      var action;
-      if (key === "source") {
-        var cmd = tpl(c.command || "");
-        action =
-          '<div class="dl__cmd"><code id="srcCmd">' + esc(cmd) + "</code>" +
-          '<button class="dl__copy" type="button" id="copyCmd" aria-label="复制安装命令" title="复制命令">' +
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-          '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.5 15H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v.5"/></svg></button></div>' +
-          '<a class="btn btn--outline btn--block dl__cta" href="' + esc("https://github.com/" + (CFG.githubRepo || "")) +
-          '" target="_blank" rel="noopener">打开仓库</a>';
-      } else {
-        action =
-          '<a class="btn ' + (isPrimary ? "btn--primary" : "btn--outline") + ' btn--block dl__cta" href="' +
-          esc(href) + '" target="_blank" rel="noopener" data-dl="' + key + '">' +
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
-          'stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 17.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"/></svg>' +
-          "<span>" + (isPrimary ? "下载绿色便携版" : "下载安装包") + "</span></a>";
-      }
-
-      return (
-        '<article class="dl' + (isPrimary ? " dl--primary" : "") + ' reveal">' +
-        '<div class="dl__head">' +
-        '<span class="dl__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        (DL_ICONS[key] || DL_ICONS.portable) + "</svg></span>" +
-        '<span class="dl__label">' + esc(c.label) + "</span>" +
-        (c.badge ? '<span class="dl__badge">' + esc(c.badge) + "</span>" : "") +
-        "</div>" +
-        '<p class="dl__desc">' + esc(c.desc) + "</p>" +
-        (meta ? '<div class="dl__meta">' + meta + "</div>" : "") +
-        action +
-        "</article>"
-      );
-    }).join("");
-
-    host.innerHTML = html;
+    host.innerHTML = keys
+      .map(function (key) { return downloadCardHtml(key, os); })
+      .join("");
 
     // 下载失败兜底：附件可能还没上传
     $$("[data-dl]").forEach(function (a) {
       a.addEventListener("click", function () {
         var key = a.getAttribute("data-dl");
-        var conf = d[key === "installer" ? "installer" : "portable"];
+        var conf = d[key];
         if (!conf) return;
         toast("已在新标签打开下载：" + vTag(latestVersion()) + " " + conf.label);
         // 3 秒后仍停留在本页，说明大概率 404，引导去 Releases
@@ -930,18 +1133,17 @@
       });
     });
 
-    var copyBtn = $("#copyCmd");
-    if (copyBtn) {
-      copyBtn.addEventListener("click", function () {
-        var cmd = $("#srcCmd");
-        var text = cmd ? cmd.textContent : "";
+    $$("[data-copy-cmd]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var box = btn.parentElement;
+        var text = box ? box.querySelector("code").textContent : "";
         copyText(text).then(function () {
           toast("命令已复制，粘到终端即可");
         }).catch(function () {
           toast("复制失败，请手动选中命令");
         });
       });
-    }
+    });
 
     var note = $("#dlNote");
     if (note) {
@@ -1119,6 +1321,7 @@
     renderTimeline();
     renderRoadmap();
     renderDownloads();
+    renderHeroDownload();
     renderFaq();
     renderFooter();
     observeReveals();

@@ -1,7 +1,8 @@
 name: Release
 
-# 打一个 v* 标签（例如 v2.0.0）就会自动在 Windows 上构建桌面版，
-# 并把「安装包」与「绿色便携版 ZIP」作为 Release 附件发布。
+# 打一个 v* 标签（例如 v2.2.0）即自动在三端并行构建桌面版：
+#   Windows（便携 ZIP + Inno Setup 安装包）、macOS（.dmg）、Linux（.tar.gz）
+# 最后由 publish-release 统一汇总发布一个带全部附件 + SHA256SUMS.txt 的 Release。
 # 也可以在 Actions 页面手动触发，填一个已存在的标签名。
 
 on:
@@ -11,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的标签（需已存在，例如 v2.0.0）"
+        description: "要发布的标签（需已存在，例如 v2.2.0）"
         required: true
-        default: "v2.0.0"
+        default: "v2.2.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -30,17 +31,16 @@ env:
   DOC2AUDIO_LIVE: "0"
 
 jobs:
-  # ---------------------------------------------------------------------
-  # 在 windows-latest 上跑测试 → 打 PyInstaller 包 → 编 Inno Setup 安装包
-  # → 发布 Release。全程只用仓库自带的 GITHUB_TOKEN，不需要任何本地凭证。
-  # ---------------------------------------------------------------------
-  release:
-    name: 构建并发布桌面版
+  # =====================================================================
+  # 一、Windows：便携 ZIP + Inno Setup 安装包
+  # =====================================================================
+  build-windows:
+    name: Windows 构建
     runs-on: windows-latest
     timeout-minutes: 45
-    # 删除旧标签时 GitHub 也会发一次 push 事件，这类事件直接跳过
     if: github.event_name == 'workflow_dispatch' || github.event.deleted != true
-
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -88,12 +88,11 @@ jobs:
 
       - name: 重命名为 ASCII 资产名
         # GitHub Release 会把附件名里的非 ASCII 字符整段丢弃，
-        # 「中文语音工坊_v2.0.0_Setup.exe」会变成「_v2.0.0_Setup.exe」。
+        # 「中文语音工坊_v2.2.0_Setup.exe」会变成「_v2.2.0_Setup.exe」。
         # 因此发布前统一改成 ASCII 名，本地 dist 仍保留中文名。
         shell: pwsh
         run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          $ver = $tag.TrimStart('v')
+          $ver = "${{ env.RELEASE_TAG }}".TrimStart('v')
 
           $zip = Get-ChildItem -Path dist -Filter "*绿色便携版.zip" -File -ErrorAction SilentlyContinue | Select-Object -First 1
           $setup = Get-ChildItem -Path dist -Filter "*_Setup.exe" -File -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -116,67 +115,208 @@ jobs:
       - name: 上传构建产物（Actions 页面可下载）
         uses: actions/upload-artifact@v4
         with:
-          name: doc2audio-windows-${{ github.ref_name }}
+          name: doc2audio-windows
           path: |
             dist/Doc2AudioStudio_*_Win64_Portable.zip
             dist/Doc2AudioStudio_*_Setup.exe
           if-no-files-found: error
           retention-days: 30
 
-      - name: 清理旧 Release（避免残留旧附件）
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # =====================================================================
+  # 二、macOS（Apple Silicon runner）：.app → .dmg
+  # =====================================================================
+  build-macos:
+    name: macOS 构建
+    runs-on: macos-latest
+    timeout-minutes: 45
+    if: github.event_name == 'workflow_dispatch' || github.event.deleted != true
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-desktop.txt
+
+      - name: 安装依赖
         run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          gh release delete $tag --yes --cleanup-tag=false 2>$null
-          if ($LASTEXITCODE -eq 0) { Write-Host "已删除旧 Release：$tag" } else { Write-Host "没有旧 Release，跳过" }
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-desktop.txt
+
+      - name: 离线自检
+        run: python scripts/ci_check.py
+
+      - name: 运行测试
+        run: python -m pytest tests -q --color=yes
+
+      - name: 构建 .app 与 .dmg
+        run: python scripts/build_desktop.py
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc2audio-macos
+          path: dist/Doc2AudioStudio_*_macOS_*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  # =====================================================================
+  # 三、Linux：.tar.gz（有 appimagetool 时同时出 .AppImage）
+  # =====================================================================
+  build-linux:
+    name: Linux 构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: github.event_name == 'workflow_dispatch' || github.event.deleted != true
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-desktop.txt
+
+      - name: 安装系统依赖
+        # ffmpeg 用于离线自检；GTK/WebKit 仅影响运行期窗口，缺失会自动降级到浏览器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libgtk-3-0 libwebkit2gtk-4.1-0 || true
+
+      - name: 安装 Python 依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-desktop.txt
+
+      - name: 离线自检
+        run: python scripts/ci_check.py
+
+      - name: 运行测试
+        # CI runner 无桌面会话，pywebview 相关用例会自动跳过
+        run: python -m pytest tests -q --color=yes
+
+      - name: 构建 tar.gz
+        run: python scripts/build_desktop.py
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc2audio-linux
+          path: |
+            dist/Doc2AudioStudio_*_Linux_*.tar.gz
+            dist/Doc2AudioStudio_*_Linux_*.AppImage
+          if-no-files-found: error
+          retention-days: 30
+
+  # =====================================================================
+  # 四、统一发布：汇总三端附件 + SHA256SUMS.txt
+  # =====================================================================
+  publish-release:
+    name: 发布 Release
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: 下载三端构建产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: doc2audio-*
+          path: dist
+          merge-multiple: true
+
+      - name: 列出待发布文件
+        run: |
+          echo "标签：$RELEASE_TAG"
+          ls -lh dist
+
+      - name: 生成 SHA256SUMS.txt
+        run: |
+          cd dist
+          # 只对真正的分发包做校验，排除校验文件自身
+          files=$(ls Doc2AudioStudio_* 2>/dev/null || true)
+          if [ -z "$files" ]; then
+            echo "没有可发布的分发包"
+            exit 1
+          fi
+          sha256sum $files > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 清理同名旧 Release（避免残留旧附件）
+        continue-on-error: true
+        run: gh release delete "$RELEASE_TAG" --yes --cleanup-tag=false || echo "没有旧 Release，跳过"
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: 中文语音工坊 · Doc2Audio ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: 中文语音工坊 · Doc2Audio ${{ env.RELEASE_TAG }}
           fail_on_unmatched_files: false
           files: |
-            dist/Doc2AudioStudio_*_Win64_Portable.zip
-            dist/Doc2AudioStudio_*_Setup.exe
+            dist/Doc2AudioStudio_*
+            dist/SHA256SUMS.txt
           body: |
-            ## 中文语音工坊 · Doc2Audio ${{ inputs.tag || github.ref_name }}
+            ## 中文语音工坊 · Doc2Audio ${{ env.RELEASE_TAG }}
 
-            Windows 桌面版，双击即用：不需要安装 Python，也不需要单独配置 ffmpeg。
+            **全平台版本**：Windows / macOS / Linux 桌面版，以及 Docker 局域网部署。
+            所有平台都自带 ffmpeg，不需要安装 Python，也不需要单独配置运行环境。
 
             ### 下载哪个
 
             | 文件 | 适合谁 | 说明 |
             | :--- | :--- | :--- |
-            | `Doc2AudioStudio_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动建桌面与开始菜单快捷方式，可正常卸载 |
-            | `Doc2AudioStudio_v2.0.0_Win64_Portable.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹里的 `中文语音工坊.exe` |
+            | `Doc2AudioStudio_v*_Win64_Portable.zip` | Windows 免安装 | 解压后双击文件夹里的 `中文语音工坊.exe` |
+            | `Doc2AudioStudio_v*_Setup.exe` | Windows 常规安装 | 安装向导，自动建桌面与开始菜单快捷方式，可正常卸载 |
+            | `Doc2AudioStudio_v*_macOS_arm64.dmg` | Mac（Apple Silicon） | 打开后把「中文语音工坊」拖进 Applications |
+            | `Doc2AudioStudio_v*_Linux_x86_64.tar.gz` | Linux 桌面 | 解压后运行 `Doc2AudioStudio/中文语音工坊` |
+            | `SHA256SUMS.txt` | 校验下载完整性 | `sha256sum -c SHA256SUMS.txt` |
 
             > 附件名用了 ASCII，因为 GitHub 会把 Release 附件名里的中文整段丢弃。下载后可以随意改名，程序不依赖文件名。
 
-            首次运行若出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」即可（程序未做商业代码签名）。
+            ### Docker / 局域网共享
+
+            ```bash
+            git clone https://github.com/ruY9527/doc2audio-zh-studio.git
+            cd doc2audio-zh-studio
+            docker compose up -d --build
+            # 浏览器打开 http://127.0.0.1:8000，同事访问 http://<你的内网 IP>:8000
+            ```
+
+            数据全部落在宿主机 `./data`；可用 `DOC2AUDIO_ACCESS_TOKEN` 开启内网口令。
+
+            ### 首次启动提示
+
+            - Windows：「Windows 已保护你的电脑」→ 更多信息 → 仍要运行（未做商业代码签名）
+            - macOS：首次打开被拦下时，到「系统设置 → 隐私与安全性」点「仍要打开」
+            - Linux：若缺少 WebKitGTK，程序会自动改用系统默认浏览器打开
 
             ### 这一版有什么
 
-            - Word / PPT / PDF / TXT / Markdown 转中文语音，自动按标题、自然段、列表插入停顿
-            - 防断续：600 字以内的自然段整段合成，绝不按逗号切开
-            - 8 位中文播音员（4 女 4 男），可多角色混读：`[声音:云健]` … `[声音:晓晓]`
-            - 局部语速 / 音量 / 音高 / 语气：`[语速 0.85x]`、`[语气:沉稳]`、`[强调]…[/强调]`
-            - 手动停顿：`[停顿 2秒]`、`[pause]`、`[break=1s]`、`<break time="800ms"/>`
-            - 同步生成 `.srt` / `.lrc` / `.vtt` 精准字幕
-            - 按一级标题拆分多个音频，支持批量队列与一键打包 ZIP
-            - 数据与日志位置可在「ℹ 关于」里查看并一键打开
-
-            ### 数据保存在哪
-
-            - 绿色便携版：`exe` 同级的 `data\` 文件夹
-            - 安装版：安装目录不可写时自动回退到 `%LOCALAPPDATA%\Doc2AudioStudio\data`
-            - 想换位置：启动前设置环境变量 `DOC2AUDIO_DATA_DIR`
-
-            ### 仍然想用浏览器
-
-            源码目录执行 `python app.py`，访问 <http://127.0.0.1:8000>。
+            - 桌面端扩展到 macOS（.app / .dmg，Apple Silicon）与 Linux（.tar.gz / AppImage）
+            - Docker + Docker Compose 一键部署，支持内网口令与数据挂载
+            - 三端单实例保护：Windows 命名互斥锁，macOS / Linux 文件排他锁
+            - 跨平台系统交互：Finder 高亮定位、xdg-open / nautilus --select、explorer /select
+            - macOS 内置 textutil 零依赖解析旧版 .doc，Linux 走 LibreOffice
+            - 官网自动识别访客系统，首屏主下载按钮一键对号入座
+            - GitHub Actions 三端并行构建 + 统一发布，附 SHA256 校验
 
             完整说明见 [README](https://github.com/ruY9527/doc2audio-zh-studio#readme)。

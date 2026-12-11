@@ -1,12 +1,23 @@
-"""全局配置：路径、播音员清单、停顿节奏预设、指令标签参数（V2.0 + 桌面版）。
+"""全局配置：路径、播音员清单、停顿节奏预设、指令标签参数（V2.2 全平台）。
 
 路径分两层：
 
 - ``RESOURCE_DIR``：只读资源目录（前端、图标、内置 ffmpeg）。打包态指向
   PyInstaller 解包目录 ``sys._MEIPASS``，源码态指向项目根。
-- ``DATA_DIR``：可写用户数据目录（历史记录、成品音频、字幕、日志）。桌面版
-  优先放在 exe 同级的 ``data/``（绿色便携），安装目录不可写时回退到
-  ``%LOCALAPPDATA%\\Doc2AudioStudio\\data``，也支持 ``DOC2AUDIO_DATA_DIR`` 覆盖。
+- ``DATA_DIR``：可写用户数据目录（历史记录、成品音频、字幕、日志）。
+
+``DATA_DIR`` 解析顺序（V2.2 起三端统一）：
+
+1. 环境变量 ``DOC2AUDIO_DATA_DIR``（Docker 挂载 ``/app/data`` 时直接生效）；
+2. Docker 容器内（未显式指定时）落 ``/app/data``；
+3. 源码态：项目根下的 ``data/``；
+4. 打包冻结态：
+   - Windows：exe 同级可写 → 绿色便携 ``exe_dir/data``，否则
+     ``%LOCALAPPDATA%\\Doc2AudioStudio\\data``；
+   - macOS：``~/Library/Application Support/Doc2AudioStudio/data``
+     （``.app`` 内部只读，用户数据绝不能写进去）；
+   - Linux：``$XDG_DATA_HOME/doc2audio-zh-studio``，默认
+     ``~/.local/share/doc2audio-zh-studio``（AppImage 是只读 SquashFS）。
 """
 from __future__ import annotations
 
@@ -19,8 +30,46 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 APP_VERSION = VERSION
+
+
+def detect_platform_id(platform_name: Optional[str] = None) -> str:
+    """把 ``sys.platform`` 归一到 ``windows`` / ``macos`` / ``linux``。
+
+    显式传入 ``platform_name`` 便于测试里模拟三端；其余非 Windows / macOS
+    的 POSIX 系统（FreeBSD 等）统一按 Linux 桌面处理。
+    """
+    raw = (platform_name if platform_name is not None else sys.platform) or ""
+    raw = str(raw).lower()
+    if raw.startswith("win") or raw == "nt":
+        return "windows"
+    if raw.startswith("darwin") or raw.startswith("mac"):
+        return "macos"
+    return "linux"
+
+
+def detect_docker() -> bool:
+    """是否运行在容器内：环境变量优先，其次探测 ``/.dockerenv``。"""
+    flag = os.environ.get("DOC2AUDIO_DOCKER", "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    try:
+        return Path("/.dockerenv").exists()
+    except Exception:  # pragma: no cover - 极端环境下 stat 失败
+        return False
+
+
+PLATFORM_ID = detect_platform_id()
+PLATFORM_LABELS: Dict[str, str] = {
+    "windows": "Windows",
+    "macos": "macOS",
+    "linux": "Linux",
+}
+PLATFORM_LABEL = PLATFORM_LABELS.get(PLATFORM_ID, PLATFORM_ID)
+IS_DOCKER = detect_docker()
 
 # ----------------------------------------------------------------------------
 # 只读资源目录
@@ -54,14 +103,30 @@ def _dir_writable(path: Path) -> bool:
 
 
 def _resolve_data_dir() -> "tuple[Path, str]":
-    """返回 ``(数据目录, 运行模式)``，运行模式取 portable / installed / dev。"""
+    """返回 ``(数据目录, 运行模式)``。
+
+    运行模式取值：``portable`` / ``installed`` / ``dev`` / ``docker``。
+    """
     override = os.environ.get("DOC2AUDIO_DATA_DIR", "").strip()
     if override:
         return Path(override).expanduser().resolve(), "portable"
 
+    if detect_docker():
+        return Path("/app/data"), "docker"
+
     if not IS_FROZEN:
         return BASE_DIR / "data", "dev"
 
+    platform_id = detect_platform_id()
+    if platform_id == "macos":
+        # .app/Contents/MacOS 内不可写，也不该放用户数据，固定落到 Application Support
+        return Path.home() / "Library" / "Application Support" / "Doc2AudioStudio" / "data", "installed"
+    if platform_id == "linux":
+        xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+        root = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
+        return root / "doc2audio-zh-studio", "installed"
+
+    # Windows：保持 V2.0/V2.1 行为不变——先绿色便携，不可写再落 LOCALAPPDATA
     exe_dir = Path(sys.executable).resolve().parent
     if _dir_writable(exe_dir):
         return exe_dir / "data", "portable"
@@ -108,6 +173,8 @@ for _p in (
 # ----------------------------------------------------------------------------
 HOST = os.environ.get("DOC2AUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DOC2AUDIO_PORT", "8000"))
+#: Docker / 局域网部署的可选访问口令；留空表示免密（默认，适合本机与可信内网）
+ACCESS_TOKEN = os.environ.get("DOC2AUDIO_ACCESS_TOKEN", "").strip()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20MB
 HISTORY_LIMIT = 30
 
@@ -571,6 +638,7 @@ def clamp_slide_pause(value: Any) -> int:
 # 桌面版 / 运行模式
 # ----------------------------------------------------------------------------
 DESKTOP_MUTEX_NAME = "Local\\Doc2AudioZHStudio_SingleInstance_Mutex"
+DESKTOP_LOCK_FILE = DATA_DIR / ".desktop.lock"
 DESKTOP_WINDOW_TITLE = "中文语音工坊 · Doc2Audio"
 DESKTOP_PORT_BASE = 18000
 DESKTOP_PORT_TRIES = 100
@@ -580,8 +648,19 @@ RUN_MODE_LABELS: Dict[str, str] = {
     "portable": "绿色便携版",
     "installed": "安装版",
     "dev": "开发模式",
+    "docker": "Docker 容器部署",
 }
 RUN_MODE_LABEL = RUN_MODE_LABELS.get(RUN_MODE, RUN_MODE)
+
+#: 能否真正在访客机器上打开本地资源管理器。
+#: Docker / 远程部署时为 False，前端据此隐藏「打开输出目录」与「定位」按钮。
+#: 运行期请用 :func:`can_open_local_folder` 获取（便于测试与热切换）。
+CAN_OPEN_LOCAL_FOLDER = (not IS_DOCKER) and PLATFORM_ID in PLATFORM_LABELS
+
+
+def can_open_local_folder() -> bool:
+    """当前部署形态是否支持打开访客本机的资源管理器。"""
+    return (not IS_DOCKER) and PLATFORM_ID in PLATFORM_LABELS
 
 
 def desktop_info() -> Dict[str, Any]:
@@ -592,6 +671,11 @@ def desktop_info() -> Dict[str, Any]:
         "frozen": IS_FROZEN,
         "run_mode": RUN_MODE,
         "run_mode_label": RUN_MODE_LABEL,
+        "platform": PLATFORM_ID,
+        "platform_label": PLATFORM_LABEL,
+        "platform_id": PLATFORM_ID,
+        "is_docker": IS_DOCKER,
+        "can_open_local_folder": can_open_local_folder(),
         "resource_dir": str(RESOURCE_DIR),
         "data_dir": str(DATA_DIR),
         "output_dir": str(OUTPUT_DIR),

@@ -212,6 +212,14 @@
     get local() {
       return this.shell || /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(location.origin);
     },
+    /** 后端是否允许打开访客本机的资源管理器（Docker / 远程部署时为 false） */
+    get canOpenFolder() {
+      const info = state.desktop;
+      if (info && typeof info.can_open_local_folder === 'boolean') {
+        return info.can_open_local_folder && this.local;
+      }
+      return this.local;
+    },
     api() {
       return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
     },
@@ -226,8 +234,8 @@
       }
     },
     async openFolder(target) {
-      if (!this.local) {
-        toast('该功能仅在桌面版或本地运行时可使用', true);
+      if (!this.canOpenFolder) {
+        toast('当前为容器/远程部署模式，请使用网页上的下载按钮', true);
         return;
       }
       try {
@@ -243,8 +251,8 @@
     },
     async revealFile(category, filename) {
       if (!filename) return;
-      if (!this.local) {
-        toast('该功能仅在桌面版或本地运行时可使用', true);
+      if (!this.canOpenFolder) {
+        toast('当前为容器/远程部署模式，请使用网页上的下载按钮', true);
         return;
       }
       try {
@@ -1174,7 +1182,7 @@
 
     const locateBtn = $('#locateBtn');
     if (locateBtn) {
-      locateBtn.classList.toggle('hidden', !Desktop.local || !result.audio_filename);
+      locateBtn.classList.toggle('hidden', !Desktop.canOpenFolder || !result.audio_filename);
       locateBtn.onclick = () => Desktop.revealFile('audio', result.audio_filename);
     }
 
@@ -1753,7 +1761,7 @@
         <div class="history-actions">
           <button class="btn btn-chip" data-action="play" type="button">试听</button>
           <a class="btn btn-chip" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(rec.filename || '')}">下载</a>
-          <button class="btn btn-chip" data-action="locate" type="button" title="在资源管理器中定位">📂 定位</button>
+          <button class="btn btn-chip${Desktop.canOpenFolder ? '' : ' hidden'}" data-action="locate" type="button" title="在文件管理器中定位">📂 定位</button>
           ${subLinks}${zipLink}
           <button class="btn btn-chip" data-action="load" type="button">载入原文</button>
           <button class="btn btn-chip danger-text" data-action="delete" type="button">删除</button>
@@ -2330,7 +2338,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '2.1.0',
+      app_version: '2.2.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -2458,7 +2466,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v2.1';
+      $('#versionBadge').textContent = 'v2.2';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -2466,11 +2474,21 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '2.1'} 桌面版` : `v${info.app_version || '2.1'}`;
-    badge.title = isDesktop ? 'Windows 桌面版' : '网页版';
+    badge.textContent = isDesktop ? `v${info.app_version || '2.2'} 桌面版` : `v${info.app_version || '2.2'}`;
+    badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.1.0'}`;
-    $('#aboutRunMode').textContent = info.run_mode_label || info.run_mode || '';
+    const platformLabel = info.platform_label || info.platform || '未知平台';
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.2.0'}`;
+    $('#aboutRunMode').textContent = info.is_docker
+      ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
+      : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
+    const platformEl = $('#aboutPlatform');
+    if (platformEl) {
+      platformEl.textContent = info.is_docker
+        ? `${platformLabel} · Docker 容器模式`
+        : `${platformLabel} · ${info.frozen ? '桌面版' : '源码/网页模式'}`;
+      platformEl.title = `platform_id=${info.platform_id || info.platform || ''}`;
+    }
     $('#aboutDataDir').textContent = info.data_dir || '—';
     $('#aboutDataDir').title = info.data_dir || '';
     $('#aboutOutputDir').textContent = info.output_dir || '—';
@@ -2483,12 +2501,15 @@
       ? `支持（${info.doc_engine || '未知引擎'}）`
       : '不支持（需另存为 .docx）';
 
-    // 只有本地后端才能打开目录
-    const local = Desktop.local;
+    // 打开本地目录 / 定位文件：Docker 与远程访问时统一隐藏，避免误点
+    const canOpen = Desktop.canOpenFolder;
     ['#openFolderBtn', '#aboutOpenLogs', '#aboutOpenData'].forEach((sel) => {
       const el = $(sel);
-      if (el) el.classList.toggle('hidden', !local && sel === '#openFolderBtn');
+      if (el) el.classList.toggle('hidden', !canOpen);
     });
+    const locateBtn = $('#locateBtn');
+    if (locateBtn && !canOpen) locateBtn.classList.add('hidden');
+    document.documentElement.classList.toggle('is-remote-deploy', !canOpen);
   }
 
   function openAbout() {

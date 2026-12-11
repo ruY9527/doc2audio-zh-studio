@@ -1,0 +1,54 @@
+# =============================================================================
+# 中文语音工坊 · Doc2Audio —— Docker Compose 一键启动（局域网团队共享）
+# -----------------------------------------------------------------------------
+# 启动：   docker compose up -d --build
+# 日志：   docker compose logs -f
+# 停止：   docker compose down
+# 升级：   git pull && docker compose up -d --build
+#
+# 访问：   本机 http://127.0.0.1:8000
+#          同事 http://<你的内网 IP>:8000（ipconfig / ifconfig 查一下）
+#
+# 数据：   全部落在宿主 ./data（音频、字幕、读音词典、BGM、预设、历史记录）
+# 可选：   想加一道内网口令，取消下面 DOC2AUDIO_ACCESS_TOKEN 的注释并设一个值，
+#          浏览器首次访问输入一次即可（之后走 Cookie）。
+# =============================================================================
+services:
+  doc2audio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: doc2audio-zh-studio:2.2.0
+    container_name: doc2audio
+    restart: unless-stopped
+
+    # 宿主机端口可改：DOC2AUDIO_PORT=8080 docker compose up -d
+    ports:
+      - "${DOC2AUDIO_PORT:-8000}:8000"
+
+    environment:
+      # 容器模式标识：后端据此禁用「打开本地文件夹」，前端自动隐藏相关按钮
+      DOC2AUDIO_DOCKER: "1"
+      DOC2AUDIO_HOST: "0.0.0.0"
+      DOC2AUDIO_PORT: "8000"
+      DOC2AUDIO_DATA_DIR: "/app/data"
+      TZ: "Asia/Shanghai"
+      # 可选访问控制：留空 = 免密；设值后需在页面输入一次口令
+      DOC2AUDIO_ACCESS_TOKEN: "${DOC2AUDIO_ACCESS_TOKEN:-}"
+
+    volumes:
+      # 持久化用户数据；容器重建不丢音频与历史
+      - ./data:/app/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+    # 单机小团队够用；如多人同时跑长文档，可适当放宽
+    deploy:
+      resources:
+        limits:
+          memory: 2G

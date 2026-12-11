@@ -1,22 +1,26 @@
-"""Windows 桌面端主入口：单实例、无黑框、pywebview 原生窗口、优雅退出。
+"""桌面端主入口（Windows / macOS / Linux）：单实例、无黑框、原生窗口、优雅退出。
 
-设计要点（与 ``plan/2026-12-06_windows-desktop-packaging-design.md`` 一致）：
+设计要点：
 
 1. **import uvicorn 之前**先修好 ``sys.stdout`` / ``sys.stderr``——PyInstaller
    的 ``--windowed`` 模式下它们是 ``None``，uvicorn 的日志格式化器会调
    ``stream.isatty()`` 从而直接 ``AttributeError`` 起不来。
 2. 注入 ``certifi`` 的 CA 包，避免打包后 edge-tts 连微软 WebSocket 报
    ``SSLCertVerificationError``。
-3. Windows 互斥锁保证单实例；端口从 18000 起探测，绝不与已有服务抢 8000。
-4. ``uvicorn.Config`` 直接接收 ``app`` 对象（不传 ``"backend.main:app"`` 字符串），
+3. 单实例保护按平台分流：Windows 用命名互斥锁（``CreateMutexW``）并置顶已有
+   窗口；macOS / Linux 用 ``fcntl.flock`` 对 ``DATA_DIR/.desktop.lock`` 加非阻塞
+   排他锁，锁文件里记录 PID / 端口，第二次启动直接把浏览器指向已有实例。
+4. 端口从 18000 起探测，绝不与已有服务抢 8000。
+5. ``uvicorn.Config`` 直接接收 ``app`` 对象（不传 ``"backend.main:app"`` 字符串），
    冻结环境下不做动态 import。
-5. 先显示内联启动过渡页，``/api/health`` 就绪后平滑切到工作台；WebView2 缺失
-   时自动降级为系统默认浏览器。
-6. 窗口关闭 → 取消任务 → 停 Uvicorn → 清 ``data/tmp`` → 释放互斥锁。
+6. 先显示内联启动过渡页，``/api/health`` 就绪后平滑切到工作台；macOS 走
+  ``cocoa``（WKWebView），Linux 缺 WebKitGTK / Qt 时自动降级为默认浏览器。
+7. 窗口关闭 → 取消任务 → 停 Uvicorn → 清 ``data/tmp`` → 释放锁。
 """
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import logging.handlers
 import os
@@ -34,22 +38,57 @@ from typing import Any, Dict, Optional
 _LOGGER_NAME = "doc2audio.desktop"
 
 
-def _bootstrap_log_dir() -> Path:
-    """不依赖 backend.config 先算出日志目录，用于最早期的错误记录。"""
+def _bootstrap_platform_id() -> str:
+    """不依赖 backend.config 的平台判定（早期日志路径要用）。"""
+    raw = (sys.platform or "").lower()
+    if raw.startswith("win") or raw == "nt":
+        return "windows"
+    if raw.startswith("darwin") or raw.startswith("mac"):
+        return "macos"
+    return "linux"
+
+
+def _bootstrap_data_dir() -> Path:
+    """不依赖 backend.config 先算出数据目录，用于最早期的错误记录。
+
+    解析顺序与 ``backend.config._resolve_data_dir`` 保持一致，避免日志写进
+    一个最终不会被使用的目录。
+    """
     override = os.environ.get("DOC2AUDIO_DATA_DIR", "").strip()
     if override:
-        return Path(override).expanduser().resolve() / "logs"
+        return Path(override).expanduser().resolve()
+
+    flag = os.environ.get("DOC2AUDIO_DOCKER", "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return Path("/app/data")
+    try:
+        if Path("/.dockerenv").exists():
+            return Path("/app/data")
+    except Exception:
+        pass
+
+    platform_id = _bootstrap_platform_id()
     if getattr(sys, "frozen", False):
+        if platform_id == "macos":
+            return Path.home() / "Library" / "Application Support" / "Doc2AudioStudio" / "data"
+        if platform_id == "linux":
+            xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+            root = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
+            return root / "doc2audio-zh-studio"
         exe_dir = Path(sys.executable).resolve().parent
         try:
             probe = exe_dir / f".probe_{os.getpid()}"
             probe.write_bytes(b"ok")
             probe.unlink()
-            return exe_dir / "data" / "logs"
+            return exe_dir / "data"
         except Exception:
             local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-            return Path(local) / "Doc2AudioStudio" / "data" / "logs"
-    return Path(__file__).resolve().parent / "data" / "logs"
+            return Path(local) / "Doc2AudioStudio" / "data"
+    return Path(__file__).resolve().parent / "data"
+
+
+def _bootstrap_log_dir() -> Path:
+    return _bootstrap_data_dir() / "logs"
 
 
 class _StreamToLogger:
@@ -155,21 +194,97 @@ MUTEX_NAME = config.DESKTOP_MUTEX_NAME
 WINDOW_TITLE = config.DESKTOP_WINDOW_TITLE
 
 # ---------------------------------------------------------------------------
-# 单实例互斥锁
+# 单实例锁：Windows 命名互斥锁 / macOS·Linux 文件排他锁
 # ---------------------------------------------------------------------------
 ERROR_ALREADY_EXISTS = 183
 
+#: 当前平台是否用文件锁（Windows 走命名互斥锁）
+USE_FILE_LOCK = os.name != "nt"
 
-class SingleInstance:
-    """Windows 命名互斥锁；非 Windows 平台退化为进程内标记。"""
 
-    def __init__(self, name: str = MUTEX_NAME) -> None:
+def _flock_try_exclusive(fd: int) -> Optional[bool]:
+    """对 ``fd`` 加非阻塞排他锁。
+
+    返回 ``True`` 加锁成功、``False`` 已被其它实例占用、``None`` 当前平台
+    没有 ``fcntl``（Windows）。抽成独立函数是为了让测试可以模拟两种分支。
+    """
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - Windows 没有 fcntl
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except (BlockingIOError, OSError):
+        return False
+
+
+def _flock_unlock(fd: int) -> None:
+    """释放 ``fd`` 上的文件锁；没有 ``fcntl`` 时静默跳过。"""
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except Exception:
+        pass
+
+
+def read_lock_info(lock_path: Path) -> Dict[str, Any]:
+    """读取锁文件里记录的运行信息（PID / 端口）；读不到就返回空字典。"""
+    try:
+        raw = Path(lock_path).read_text(encoding="utf-8").strip()
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+class SingleInstanceLock:
+    """跨平台单实例锁。
+
+    - Windows：``CreateMutexW`` 命名互斥锁（与 V2.0 完全一致）；
+    - macOS / Linux：``fcntl.flock`` 非阻塞排他锁 + ``DATA_DIR/.desktop.lock``
+      记录 PID / 端口，第二次启动可据此把浏览器指向正在运行的实例。
+    """
+
+    def __init__(
+        self,
+        name: str = MUTEX_NAME,
+        lock_path: Optional[Path] = None,
+        use_file_lock: Optional[bool] = None,
+    ) -> None:
         self.name = name
+        self.lock_path = Path(lock_path) if lock_path is not None else config.DESKTOP_LOCK_FILE
+        self.use_file_lock = USE_FILE_LOCK if use_file_lock is None else bool(use_file_lock)
         self.handle: Optional[int] = None
+        self.fd: Optional[int] = None
         self.already_running = False
+        self.port: Optional[int] = None
+        self._held = False
 
+    # -- 获取 / 释放 -------------------------------------------------------
     def acquire(self) -> bool:
+        if not self.use_file_lock:
+            return self._acquire_mutex()
+        return self._acquire_file_lock()
+
+    def release(self) -> None:
+        if self.use_file_lock:
+            self._release_file_lock()
+        else:
+            self._release_mutex()
+
+    # -- Windows 互斥锁 ----------------------------------------------------
+    def _acquire_mutex(self) -> bool:
         if os.name != "nt":
+            # 在非 Windows 上强制走互斥锁分支（测试用）：直接放行
             return True
         try:
             kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
@@ -178,23 +293,108 @@ class SingleInstance:
             if last_error == ERROR_ALREADY_EXISTS:
                 self.already_running = True
                 return False
+            self._held = True
             return True
         except Exception as exc:
             LOG.warning("创建互斥锁失败，按单实例继续：%s", exc)
             return True
 
-    def release(self) -> None:
+    def _release_mutex(self) -> None:
         if os.name != "nt" or not self.handle:
+            self.handle = None
             return
         try:
             ctypes.windll.kernel32.CloseHandle(self.handle)  # type: ignore[attr-defined]
         except Exception:
             pass
         self.handle = None
+        self._held = False
+
+    # -- macOS / Linux 文件锁 --------------------------------------------
+    def _acquire_file_lock(self) -> bool:
+        try:
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o644)
+        except Exception as exc:
+            LOG.warning("无法创建单实例锁文件 %s，按单实例继续：%s", self.lock_path, exc)
+            return True
+
+        locked = _flock_try_exclusive(fd)
+        if locked is None:
+            # 平台没有 fcntl（例如被误判成文件锁的 Windows）：只写运行信息
+            LOG.debug("当前平台无 fcntl，单实例锁降级为仅记录运行信息")
+            self.fd = fd
+            self._write_lock_info()
+            return True
+        if not locked:
+            self.already_running = True
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+            return False
+
+        self.fd = fd
+        self._held = True
+        self._write_lock_info()
+        LOG.info("已获取单实例文件锁：%s", self.lock_path)
+        return True
+
+    def _release_file_lock(self) -> None:
+        if self.fd is not None:
+            _flock_unlock(self.fd)
+            try:
+                os.close(self.fd)
+            except Exception:
+                pass
+            self.fd = None
+        self._held = False
+        # 只清理自己创建的锁文件；已经被别的实例接手时不要误删
+        try:
+            if self.lock_path.exists() and read_lock_info(self.lock_path).get("pid") in (None, os.getpid()):
+                self.lock_path.unlink()
+        except Exception:
+            pass
+
+    # -- 运行信息 ---------------------------------------------------------
+    def set_port(self, port: int) -> None:
+        self.port = int(port)
+        if self.fd is not None:
+            self._write_lock_info()
+
+    def _write_lock_info(self) -> None:
+        if self.fd is None:
+            return
+        payload = {
+            "pid": os.getpid(),
+            "port": self.port,
+            "platform": _bootstrap_platform_id(),
+            "app": config.VERSION,
+        }
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            os.ftruncate(self.fd, 0)
+            os.lseek(self.fd, 0, os.SEEK_SET)
+            os.write(self.fd, data)
+        except Exception as exc:
+            LOG.debug("写入单实例锁信息失败：%s", exc)
+
+    def existing_port(self) -> Optional[int]:
+        """读取已有实例记录的端口（供二次启动时直接打开浏览器）。"""
+        info = read_lock_info(self.lock_path)
+        try:
+            port = int(info.get("port") or 0)
+        except (TypeError, ValueError):
+            return None
+        return port if 0 < port < 65536 else None
+
+
+#: 兼容 V2.0 / V2.1 的旧类名与旧测试
+SingleInstance = SingleInstanceLock
 
 
 def focus_existing_window() -> None:
-    """尝试把已运行的实例窗口拉到前台。"""
+    """尝试把已运行的实例窗口拉到前台（仅 Windows 有窗口句柄可找）。"""
     if os.name != "nt":
         return
     try:
@@ -211,8 +411,25 @@ def focus_existing_window() -> None:
 def notify(message: str, title: str = "中文语音工坊 · Doc2Audio") -> None:
     """无控制台时的最简提示（不依赖 pywebview）。"""
     LOG.info("提示：%s", message)
+    platform_id = _bootstrap_platform_id()
+    if platform_id == "macos":
+        # 无控制台的 .app 里 print 看不到，用系统通知中心兜底
+        try:
+            import subprocess
+
+            script = "display notification {} with title {}".format(
+                json.dumps(message, ensure_ascii=False),
+                json.dumps(title, ensure_ascii=False),
+            )
+            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5, check=False)
+        except Exception:
+            pass
+        return
     if os.name != "nt":
-        print(message)
+        try:
+            print(message)
+        except Exception:
+            pass
         return
     try:
         ctypes.windll.user32.MessageBoxW(None, message, title, 0x40)  # type: ignore[attr-defined]
@@ -424,12 +641,56 @@ class DesktopApi:
         if suffix and not filename.lower().endswith(suffix.lower()):
             filename += suffix
 
+        target = self._ask_save_path(filename, suffix)
+        if target is None:
+            return {"saved": False, "cancelled": True}
+        if isinstance(target, dict):  # 对话框本身报错
+            return target
+
         try:
+            import shutil
+
+            shutil.copy2(source, target)
+            LOG.info("另存为成功：%s -> %s", source, target)
+            return {"saved": True, "path": target, "name": Path(target).name}
+        except Exception as exc:
+            LOG.warning("复制文件失败：%s", exc)
+            return {"saved": False, "error": f"保存失败：{exc}"}
+
+    def _ask_save_path(self, filename: str, suffix: str):
+        """弹出「另存为」对话框。
+
+        优先用 pywebview 的原生对话框（macOS WKWebView / Linux GTK 都支持，
+        且不依赖 Tk）；拿不到时回退 tkinter；两者都不可用才报错。
+        """
+        if self._window is not None and hasattr(self._window, "create_file_dialog"):
+            try:
+                import webview
+
+                picked = self._window.create_file_dialog(
+                    webview.SAVE_DIALOG,
+                    save_filename=filename,
+                    file_types=(f"{suffix.lstrip('.') or '文件'} 文件 (*{suffix or '*'})", "所有文件 (*.*)"),
+                )
+                if not picked:
+                    return None
+                path = picked if isinstance(picked, str) else picked[0]
+                if path and suffix and not str(path).lower().endswith(suffix.lower()):
+                    path = f"{path}{suffix}"
+                return str(path)
+            except Exception as exc:
+                LOG.warning("原生另存为对话框失败，回退 tkinter：%s", exc)
+
+        try:
+            import tkinter
             from tkinter import filedialog
 
             root = tkinter.Tk()
             root.withdraw()
-            root.attributes("-topmost", True)
+            try:
+                root.attributes("-topmost", True)
+            except Exception:
+                pass
             target = filedialog.asksaveasfilename(
                 title="另存为",
                 initialfile=filename,
@@ -441,18 +702,7 @@ class DesktopApi:
             LOG.warning("另存为对话框失败：%s", exc)
             return {"saved": False, "error": f"无法打开保存对话框：{exc}"}
 
-        if not target:
-            return {"saved": False, "cancelled": True}
-
-        try:
-            import shutil
-
-            shutil.copy2(source, target)
-            LOG.info("另存为成功：%s -> %s", source, target)
-            return {"saved": True, "path": target, "name": Path(target).name}
-        except Exception as exc:
-            LOG.warning("复制文件失败：%s", exc)
-            return {"saved": False, "error": f"保存失败：{exc}"}
+        return target or None
 
     @staticmethod
     def _resolve_source(rel: str) -> Optional[Path]:
@@ -499,20 +749,46 @@ def _open_in_browser(url: str) -> None:
 
 def _browser_fallback(port: int, server: Any) -> int:
     """降级路径：等服务就绪后再用系统默认浏览器打开。"""
+    url = f"http://127.0.0.1:{port}/"
     if wait_health(port, timeout=20.0):
-        _open_in_browser(f"http://127.0.0.1:{port}/")
+        _open_in_browser(url)
+        try:
+            print(f"[就绪] 已在默认浏览器打开：{url}")
+        except Exception:
+            pass
     else:
         notify("语音服务启动失败，请查看日志目录：\n" + str(config.LOGS_DIR))
     return _wait_forever(server)
 
 
-def run_desktop(port: int, server: Any, instance: SingleInstance, thread: Optional[threading.Thread] = None) -> int:
+def window_icon_path() -> Optional[Path]:
+    """按平台挑窗口图标：Windows ``.ico`` / macOS ``.icns`` / Linux ``.png``。"""
+    platform_id = _bootstrap_platform_id()
+    names = {"windows": "app.ico", "macos": "app.icns", "linux": "app.png"}
+    candidate = config.ASSETS_DIR / names.get(platform_id, "app.png")
+    if candidate.exists():
+        return candidate
+    fallback = config.ASSETS_DIR / "app.png"
+    return fallback if fallback.exists() else None
+
+
+def webview_gui_hint() -> Optional[str]:
+    """macOS 明确指定原生 ``cocoa``（WKWebView）；其它平台交给 pywebview 自选。"""
+    return "cocoa" if _bootstrap_platform_id() == "macos" else None
+
+
+def run_desktop(
+    port: int,
+    server: Any,
+    instance: "SingleInstanceLock",
+    thread: Optional[threading.Thread] = None,
+) -> int:
     """创建 pywebview 窗口；失败则降级为浏览器模式。"""
     api = DesktopApi()
     try:
         import webview
     except Exception as exc:
-        LOG.warning("pywebview 不可用，降级为浏览器模式：%s", exc)
+        LOG.warning("pywebview 不可用（Linux 常见于缺少 WebKitGTK），降级为浏览器模式：%s", exc)
         return _browser_fallback(port, server)
 
     try:
@@ -573,15 +849,19 @@ def run_desktop(port: int, server: Any, instance: SingleInstance, thread: Option
         LOG.warning("绑定关闭事件失败：%s", exc)
 
     try:
-        icon = config.ASSETS_DIR / "app.ico"
+        icon = window_icon_path()
         start_kwargs: Dict[str, Any] = {"debug": False, "private_mode": False}
-        if icon.exists():
+        gui = webview_gui_hint()
+        if gui:
+            start_kwargs["gui"] = gui
+        if icon is not None:
             start_kwargs["icon"] = str(icon)
         try:
             webview.start(_on_start, **start_kwargs)
         except TypeError:
-            # 老版本 pywebview 不接受 icon 参数
+            # 老版本 pywebview 不接受 icon / gui 参数
             start_kwargs.pop("icon", None)
+            start_kwargs.pop("gui", None)
             webview.start(_on_start, **start_kwargs)
     except Exception as exc:
         LOG.error("pywebview 启动失败，降级为浏览器模式：%s", exc)
@@ -608,12 +888,23 @@ def _wait_forever(server: Any) -> int:
 
 def main(argv: Optional[list] = None) -> int:
     LOG.info("=== 中文语音工坊桌面版启动 ===")
-    LOG.info("版本 %s｜运行模式 %s｜目录 %s", config.VERSION, config.RUN_MODE_LABEL, config.DATA_DIR)
+    LOG.info(
+        "版本 %s｜平台 %s｜运行模式 %s｜目录 %s",
+        config.VERSION,
+        config.PLATFORM_LABEL,
+        config.RUN_MODE_LABEL,
+        config.DATA_DIR,
+    )
     LOG.info("资源目录 %s", config.RESOURCE_DIR)
 
-    instance = SingleInstance()
+    instance = SingleInstanceLock()
     if not instance.acquire():
         LOG.warning("检测到已有实例在运行")
+        existing_port = instance.existing_port()
+        if existing_port:
+            _open_in_browser(f"http://127.0.0.1:{existing_port}/")
+            notify("中文语音工坊已在运行中，已在浏览器打开正在使用的实例。")
+            return 0
         focus_existing_window()
         notify("中文语音工坊已在运行中，请查看已打开的窗口。")
         return 0
@@ -621,6 +912,7 @@ def main(argv: Optional[list] = None) -> int:
     try:
         port = find_free_port()
         LOG.info("选定端口 %d", port)
+        instance.set_port(port)
         server, thread = start_server(port)
 
         # 快速自检：服务起来了才开窗口，避免用户看到长时间白屏

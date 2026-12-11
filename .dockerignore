@@ -1,0 +1,59 @@
+# =============================================================================
+# Docker 构建上下文排除清单 —— 让镜像只含运行必需的东西
+# -----------------------------------------------------------------------------
+# 目标：镜像里不要有本地产物、测试、git 历史、用户数据与桌面打包残留。
+# =============================================================================
+
+# ---- 版本控制与工具链 ----
+.git
+.gitignore
+.gitattributes
+.github
+
+# ---- 构建产物 / 缓存 ----
+dist/
+build/work/
+build/*.log
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+*.egg-info/
+
+# ---- 桌面打包专用（容器用不到）----
+bin/
+assets/app.ico
+assets/app.icns
+desktop_app.py
+*.spec
+!build/doc2audio.spec
+
+# ---- 用户数据与运行时垃圾 ----
+data/
+!data/.gitkeep
+*.log
+run.log
+run.err
+*.mp3
+*.wav
+*.m4a
+*.dub
+
+# ---- 文档站点与规划文档 ----
+docs/
+plan/
+
+# ---- 测试 ----
+tests/
+pytest.ini
+
+# ---- 本地环境 ----
+.venv/
+venv/
+.env
+.env.*
+.DS_Store
+Thumbs.db

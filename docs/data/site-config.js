@@ -12,7 +12,7 @@ window.SITE_CONFIG = {
     nameEn: "Doc2Audio ZH Studio",
     slogan: "把中文文档，变成一气呵成的播音级音频",
     shortDesc:
-      "专为中文打造的开源文档转语音工作台，Windows 双击即用，无需独立显卡。",
+      "专为中文打造的开源文档转语音工作台，Windows / macOS / Linux 双击即用，也支持 Docker 一条命令全组共用。",
     license: "MIT",
     licenseUrl: "https://opensource.org/licenses/MIT"
   },
@@ -37,51 +37,105 @@ window.SITE_CONFIG = {
   hero: {
     /* {version} 自动取 releases.js 第一条版本号 */
     announcement:
-      "v{version} 桌面版发布 · 支持多角色混读、精准字幕与 PPT/PDF 导入",
+      "v{version} 全平台发布 · Windows / macOS / Linux 桌面版，外加 Docker 团队部署",
     titleLead: "把中文文档，变成",
     titleAccent: "一气呵成的播音级音频",
     subtitle:
-      "专为中文打造的开源文档转语音工作台。支持 .doc / .docx / .pptx / .pdf 与直接输入，彻底告别断断续续；内置 8 位男女神经播音员、智能与手动精准停顿、多角色混读与同步字幕导出，Windows 双击即用，无需独立显卡。",
-    trust: ["免安装双击即用", "无需显卡 / 零硬件门槛", "支持 Win10 / Win11", "开源免费"]
+      "专为中文打造的开源文档转语音工作台。支持 .doc / .docx / .pptx / .pdf 与直接输入，彻底告别断断续续；内置 8 位男女神经播音员、智能与手动精准停顿、多角色混读与同步字幕导出。Windows / macOS / Linux 双击即用，也可以用 Docker 让全组共用一台机器，无需独立显卡。",
+    trust: ["三端桌面版", "Docker 一键部署", "无需显卡 / 零硬件门槛", "开源免费"]
   },
 
   /* ---------------- 下载 ---------------- */
   downloads: {
     /* GitHub Release 附件命名规则见 .github/workflows/release.yml */
+    /* 卡片展示顺序（首屏主按钮会按访客系统自动挑一个，点「其他系统」可切） */
+    order: ["portable", "installer", "macos", "linux", "docker", "source"],
+
+    /* 系统切换器：id 与下面的卡片 key 对应，os 用于自动识别 */
+    platforms: [
+      { id: "windows", os: "windows", label: "Windows", emoji: "🪟", primary: "portable" },
+      { id: "macos", os: "macos", label: "macOS", emoji: "🍎", primary: "macos" },
+      { id: "linux", os: "linux", label: "Linux", emoji: "🐧", primary: "linux" },
+      { id: "docker", os: "server", label: "Docker / 内网", emoji: "🐳", primary: "docker" },
+      { id: "source", os: "any", label: "源码", emoji: "🧑‍💻", primary: "source" }
+    ],
+
     portable: {
       key: "portable",
+      platform: "windows",
       label: "Windows 绿色便携版",
       badge: "推荐",
       desc:
         "解压即用，双击文件夹里的「中文语音工坊.exe」秒开。适合 Win10 / Win11 64 位，不写注册表。",
       meta: ["Win10 / Win11 64 位", "ZIP 压缩包", "免安装"],
+      cta: "下载绿色便携版",
       urlTemplate:
         "https://github.com/{repo}/releases/download/v{version}/Doc2AudioStudio_v{version}_Win64_Portable.zip"
     },
     installer: {
       key: "installer",
+      platform: "windows",
       label: "Windows 标准安装包",
       badge: "",
       desc:
         "带安装向导，自动创建桌面快捷方式与开始菜单项，支持从「应用和功能」正常卸载。",
       meta: ["Win10 / Win11 64 位", "EXE 安装向导", "可正常卸载"],
+      cta: "下载安装包",
       urlTemplate:
         "https://github.com/{repo}/releases/download/v{version}/Doc2AudioStudio_v{version}_Setup.exe"
     },
+    macos: {
+      key: "macos",
+      platform: "macos",
+      label: "macOS 磁盘映像",
+      badge: "Apple Silicon",
+      desc:
+        "打开 .dmg 把「中文语音工坊」拖进 Applications 即可。原生 WKWebView 窗口，支持 Cmd+C/V/Q 等系统快捷键。",
+      meta: ["macOS 11+", "Apple Silicon (arm64)", ".dmg 拖拽安装"],
+      cta: "下载 macOS 版",
+      urlTemplate:
+        "https://github.com/{repo}/releases/download/v{version}/Doc2AudioStudio_v{version}_macOS_arm64.dmg"
+    },
+    linux: {
+      key: "linux",
+      platform: "linux",
+      label: "Linux 桌面版",
+      badge: "",
+      desc:
+        "解压后直接运行 Doc2AudioStudio/中文语音工坊。缺少 WebKitGTK 时会自动改用系统默认浏览器，不影响使用。",
+      meta: ["x86_64", "tar.gz 解压即用", "GTK / 浏览器双模式"],
+      cta: "下载 Linux 版",
+      urlTemplate:
+        "https://github.com/{repo}/releases/download/v{version}/Doc2AudioStudio_v{version}_Linux_x86_64.tar.gz"
+    },
+    docker: {
+      key: "docker",
+      platform: "server",
+      label: "Docker / 局域网共享",
+      badge: "团队推荐",
+      desc:
+        "一条命令起服务，全组用浏览器访问同一个工作台。数据挂在宿主机 ./data，可选内网访问口令。",
+      meta: ["python:3.12-slim", "挂载 ./data", "可选访问口令"],
+      cta: "查看部署命令",
+      command:
+        "git clone https://github.com/{repo}.git && cd doc2audio-zh-studio && docker compose up -d --build"
+    },
     source: {
       key: "source",
+      platform: "any",
       label: "开发者源码运行",
       badge: "",
       desc:
         "克隆仓库后装上依赖即可跑起网页面板，前端零构建、无需 Node.js。已在 Python 3.10 ~ 3.13 验证。",
       meta: ["Python 3.10+", "零构建", "MIT 协议"],
+      cta: "打开仓库",
       command:
         "git clone https://github.com/{repo}.git && cd doc2audio-zh-studio && pip install -r requirements.txt && python app.py"
     },
     /* 兜底：版本附件暂时缺失时统一指向 Releases 列表 */
     fallbackUrl: "https://github.com/{repo}/releases",
     allReleasesUrl: "https://github.com/{repo}/releases",
-    requirements: "无需 Python 环境 · 无需手动装 ffmpeg · 全部离线可用"
+    requirements: "无需 Python 环境 · 无需手动装 ffmpeg · 桌面版与容器版都自带运行环境"
   },
 
   /* ---------------- 三步上手 ---------------- */
@@ -89,7 +143,7 @@ window.SITE_CONFIG = {
     {
       no: "01",
       title: "下载打开",
-      desc: "绿色版解压后双击 exe；安装版一路下一步。程序自带 WebView2 外壳，不出黑框。"
+      desc: "Windows 解压双击 exe，macOS 拖进 Applications，Linux 解压即跑；也可以直接用 Docker 起一个共享服务。"
     },
     {
       no: "02",
@@ -121,7 +175,7 @@ window.SITE_CONFIG = {
       items: [
         "≤600 字自然段整段连贯合成 + 12ms 微淡入淡出无缝拼接",
         "全面解析 [停顿] / [pause] / [break] / <break/> 多格式标记，绝不误读",
-        "8 位中文男女播音员直观试听 + Windows 免安装绿色版双击即用",
+        "8 位中文男女播音员直观试听 + 三端桌面版与 Docker 一键共享",
         "原生支持多角色混读、SRT/LRC/VTT 精准字幕、PPT/PDF 与批量分章"
       ]
     }
@@ -183,10 +237,10 @@ window.SITE_CONFIG = {
       id: "desktop",
       size: "normal",
       icon: "window",
-      title: "原生 Windows 桌面体验",
+      title: "全平台桌面与团队共享",
       desc:
-        "pywebview 外壳无黑框闪烁、单实例防多开、自带 ffmpeg；保存走系统原生对话框，导出后一键打开所在文件夹。",
-      pills: ["无黑框", "自带 ffmpeg", "单实例"]
+        "Windows（WebView2）/ macOS（WKWebView）/ Linux（GTK）同一套代码，pywebview 外壳无黑框、单实例防多开、自带 ffmpeg；也可以用 Docker 一条命令让全组共用。",
+      pills: ["Windows", "macOS", "Linux", "Docker"]
     }
   ],
 
@@ -198,14 +252,14 @@ window.SITE_CONFIG = {
         "完全免费且开源（MIT 协议），没有会员、没有次数限制。语音合成走微软 Edge 的在线神经语音服务，不需要显卡，也不需要你申请任何 API Key——装好就能用。所有文档解析、切分、拼接、字幕计算都在你自己的电脑上完成。"
     },
     {
-      q: "支持哪些 Windows 系统？需要联网吗？",
+      q: "支持哪些系统？macOS 和 Linux 也能用吗？",
       a:
-        "官方构建面向 Windows 10 / Windows 11 64 位，绿色版与安装版都自带 WebView2 外壳与 ffmpeg，不需要另装运行库。文档解析与音频拼接完全离线；只有「把文字变成声音」这一步需要联网调用语音服务，所以合成时需要网络。"
+        "能。官方构建覆盖 Windows 10 / 11 64 位（绿色便携版与安装包）、macOS 11+（Apple Silicon 的 .dmg）、Linux x86_64（.tar.gz，装了 appimagetool 时另出 AppImage）。三端共用同一套后端与前端，Windows 走 WebView2、macOS 走 WKWebView、Linux 走 WebKitGTK / Qt，缺少图形依赖时自动改用系统浏览器。不想每人装一遍，就用 Docker 起一个服务全组共用，附可选内网访问口令。"
     },
     {
       q: "支持旧版 .doc、.pptx 和 .pdf 吗？",
       a:
-        "支持。.docx 用 python-docx 解析，旧版 .doc 会在本机装有 Word 时走 Word 转换；.pptx 有三种提取模式（智能优先读演讲者备注 / 只读备注 / 幻灯片与备注都读），并可在每页之间插入设定长度的停顿；.pdf 会自动识别重复出现的页眉页脚并剔除，同时把硬换行合并成自然段。"
+        "支持。.docx 用 python-docx 解析；旧版 .doc 在 Windows 上走 Word、macOS 上直接用系统自带 textutil 零依赖转换、Linux 上走 LibreOffice（Docker 镜像需自行安装）；.pptx 有三种提取模式（智能优先读演讲者备注 / 只读备注 / 幻灯片与备注都读），并可在每页之间插入设定长度的停顿；.pdf 会自动识别重复出现的页眉页脚并剔除，同时把硬换行合并成自然段。"
     },
     {
       q: "为什么这个工具生成的中文不会像其他开源项目那样断断续续？",

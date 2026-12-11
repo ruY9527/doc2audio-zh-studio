@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -184,28 +185,61 @@ def _find_soffice() -> Optional[str]:
     return None
 
 
-def detect_doc_backend() -> Dict[str, Any]:
-    """检测 .doc 转换能力，供健康检查与错误提示使用。"""
-    info: Dict[str, Any] = {"word": False, "libreoffice": False, "available": False, "engine": None}
-    try:
-        import win32com.client  # noqa: F401
+_LEGACY_HINT = (
+    "当前系统未检测到 Word、LibreOffice 或 macOS textutil，无法直接解析旧版 .doc，"
+    "请在 WPS/Word 中另存为 .docx 后上传。"
+)
 
-        info["word"] = True
-    except Exception:
-        info["word"] = False
+#: macOS 自带的文档转换工具，能把 .doc 零依赖转成 .docx
+MACOS_TEXTUTIL = "/usr/bin/textutil"
+
+
+def _find_textutil() -> Optional[str]:
+    """仅 macOS 上返回可用的 ``textutil`` 路径（其它平台恒为 None）。"""
+    if sys.platform != "darwin":
+        return None
+    for candidate in (MACOS_TEXTUTIL, shutil.which("textutil")):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def detect_doc_backend() -> Dict[str, Any]:
+    """检测 .doc 转换能力，供健康检查与错误提示使用。
+
+    优先级：Microsoft Word → macOS textutil（零依赖）→ LibreOffice。
+    """
+    info: Dict[str, Any] = {"word": False, "libreoffice": False, "available": False, "engine": None}
+    # Word 自动化只在 Windows 上成立；macOS / Linux 上即使装了 pywin32 也用不了
+    if sys.platform.startswith("win") or sys.platform == "cygwin":
+        try:
+            import win32com.client  # noqa: F401
+
+            info["word"] = True
+        except Exception:
+            info["word"] = False
 
     soffice = _find_soffice()
     if soffice:
         info["libreoffice"] = True
         info["soffice_path"] = soffice
 
+    textutil = _find_textutil()
+    info["textutil"] = bool(textutil)
+    if textutil:
+        info["textutil_path"] = textutil
+
     if info["word"]:
         info["available"] = True
         info["engine"] = "microsoft-word"
+    elif textutil:
+        info["available"] = True
+        info["engine"] = "macos-textutil"
     elif info["libreoffice"]:
         info["available"] = True
         info["engine"] = "libreoffice"
     return info
+
 
 
 def _convert_doc_with_word(src: Path, out_dir: Path) -> Optional[Path]:
@@ -288,10 +322,39 @@ def _convert_doc_with_soffice(src: Path, out_dir: Path) -> Optional[Path]:
         return None
 
 
-_LEGACY_HINT = (
-    "当前系统未检测到 Word 或 LibreOffice，无法直接解析旧版 .doc，"
-    "请在 WPS/Word 中另存为 .docx 后上传。"
-)
+def _convert_doc_with_textutil(src: Path, out_dir: Path) -> Optional[Path]:
+    """macOS 原生零依赖转换：``textutil -convert docx``。
+
+    系统自带，不需要用户安装 Word / LibreOffice；转换产物固定命名为
+    ``<原名>_textutil.docx``，避免与 soffice 产物重名。
+    """
+    textutil = _find_textutil()
+    if not textutil:
+        return None
+    target = out_dir / f"{src.stem}_textutil.docx"
+    try:
+        proc = subprocess.run(
+            [
+                textutil,
+                "-convert",
+                "docx",
+                str(src),
+                "-output",
+                str(target),
+            ],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except Exception:
+        return None
+    if target.exists() and target.stat().st_size > 0:
+        return target
+    if proc.returncode == 0:
+        produced = sorted(out_dir.glob("*_textutil.docx"))
+        if produced:
+            return produced[0]
+    return None
 
 
 def parse_doc(path: Path) -> ParsedDocument:
@@ -304,6 +367,8 @@ def parse_doc(path: Path) -> ParsedDocument:
         converted: Optional[Path] = None
         if backend["word"]:
             converted = _convert_doc_with_word(path, work_dir)
+        if converted is None and backend.get("textutil"):
+            converted = _convert_doc_with_textutil(path, work_dir)
         if converted is None and backend["libreoffice"]:
             converted = _convert_doc_with_soffice(path, work_dir)
         if converted is None:

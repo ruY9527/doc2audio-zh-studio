@@ -4,14 +4,14 @@
 [![CI](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![edge-tts](https://img.shields.io/badge/TTS-edge--tts-2563EB)](https://github.com/rany2/edge-tts)
-[![Version](https://img.shields.io/badge/version-2.0.0-2563EB)](https://github.com/ruY9527/doc2audio-zh-studio/releases)
-[![Windows](https://img.shields.io/badge/Windows-桌面版%20%2F%20绿色便携-0078D4?logo=windows&logoColor=white)](#二windows-桌面版)
+[![Version](https://img.shields.io/badge/version-2.2.0-2563EB)](https://github.com/ruY9527/doc2audio-zh-studio/releases)
+[![Platform](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-桌面版%20%2F%20容器-0078D4?logo=linux&logoColor=white)](#二桌面版windows--macos--linux)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#许可证)
-[![Tests](https://img.shields.io/badge/tests-305%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-370%20passed-brightgreen)](tests/)
 
 **把中文 Word / PPT / PDF 文档、纯文本文件，或直接粘贴的文本，转换成连贯自然、不断断续续、可按结构自动停顿的中文 MP3 音频，并同步产出精准字幕。**
 
-零构建、零外部 ffmpeg 依赖、本地一键启动的文档转语音工作台。既可以 `python app.py` 跑网页版，也能一键打包成**双击即用的 Windows 桌面应用**（自带 WebView2 外壳，无黑框、无控制台窗口）。
+零构建、零外部 ffmpeg 依赖、本地一键启动的文档转语音工作台。既可以 `python app.py` 跑网页版，也能一键打包成**双击即用的桌面应用**（Windows WebView2 / macOS WKWebView / Linux GTK，无黑框、无控制台窗口），或者用 **Docker 一条命令**让全组共用一台。
 
 - **后端**：FastAPI + edge-tts + python-docx + python-pptx + pypdf + pydub + imageio-ffmpeg
 - **前端**：HTML + CSS + 原生 JavaScript，无需 Node.js / npm 构建
@@ -38,13 +38,17 @@
 ## 目录
 
 - [快速开始](#一快速开始)
-- [Windows 桌面版](#二windows-桌面版)
+- [桌面版（Windows / macOS / Linux）](#二桌面版windows--macos--linux)
   - [1. 直接下载安装](#1-直接下载安装推荐给普通用户)
   - [2. 本地构建产物](#2-本地构建产物)
   - [3. 自己构建](#3-自己构建)
   - [4. 桌面版专属能力](#4-桌面版专属能力)
   - [5. 数据与日志位置](#5-数据与日志位置)
   - [6. 无黑框是怎么做到的](#6-无黑框是怎么做到的)
+- [Docker / 局域网团队部署](#二五docker--局域网团队部署)
+  - [1. 一键启动](#1-一键启动)
+  - [2. 可选访问口令](#2-可选访问口令)
+  - [3. 数据与升级](#3-数据与升级)
 - [核心能力](#三核心能力)
   - [1. 防断断续续](#1-防断断续续本项目最关键的设计)
   - [2. 智能停顿 + 手动停顿](#2-智能停顿--手动停顿)
@@ -99,9 +103,9 @@ python app.py
 
 ---
 
-## 二、Windows 桌面版
+## 二、桌面版（Windows / macOS / Linux）
 
-网页版和桌面版共用同一套后端与前端，区别只在于「谁来开窗口」：桌面版用 pywebview 起一个原生窗口装 WebView2，网页版交给浏览器。
+网页版和桌面版共用同一套后端与前端，区别只在于「谁来开窗口」：桌面版用 pywebview 起原生窗口（Windows 走 WebView2、macOS 走 WKWebView、Linux 走 WebKitGTK / Qt），网页版交给浏览器。三端代码零分叉，平台差异全部收敛在 `backend/config.py` 与 `desktop_app.py` 的适配层里。
 
 ### 1. 直接下载安装（推荐给普通用户）
 
@@ -109,10 +113,13 @@ python app.py
 
 | 文件 | 适合谁 | 说明 |
 | :--- | :--- | :--- |
-| `Doc2AudioStudio_v2.0.0_Setup.exe` | 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
-| `Doc2AudioStudio_v2.0.0_Win64_Portable.zip` | 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
+| `Doc2AudioStudio_v2.2.0_Setup.exe` | Windows 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
+| `Doc2AudioStudio_v2.2.0_Win64_Portable.zip` | Windows 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
+| `Doc2AudioStudio_v2.2.0_macOS_arm64.dmg` | Mac（Apple Silicon） | 打开后把「中文语音工坊」拖进 Applications；首次打开若被拦下，到「系统设置 → 隐私与安全性」点「仍要打开」 |
+| `Doc2AudioStudio_v2.2.0_Linux_x86_64.tar.gz` | Linux 桌面 | 解压后运行 `Doc2AudioStudio/中文语音工坊`；缺少 WebKitGTK 时自动改用系统浏览器 |
+| `SHA256SUMS.txt` | 想校验完整性 | `sha256sum -c SHA256SUMS.txt` |
 
-> Release 附件名是 ASCII。GitHub 会把附件名里的中文整段丢掉（`中文语音工坊_v2.0.0_Setup.exe` 会变成 `_v2.0.0_Setup.exe`），所以发布前统一改名。本地 `dist/` 里仍是中文名，下载后也可以随意改名，程序不依赖文件名。
+> Release 附件名是 ASCII。GitHub 会把附件名里的中文整段丢掉（`中文语音工坊_v2.2.0_Setup.exe` 会变成 `_v2.2.0_Setup.exe`），所以发布前统一改名。本地 `dist/` 里仍是中文名，下载后也可以随意改名，程序不依赖文件名。
 
 首次运行 Windows 可能弹「Windows 已保护你的电脑」，点 **更多信息 → 仍要运行**（未做商业代码签名）。
 
@@ -123,10 +130,14 @@ python app.py
 | 形态 | 路径 | 用法 |
 | :--- | :--- | :--- |
 | 目录版 | `dist/Doc2AudioStudio/` | 双击里面的 `中文语音工坊.exe`。整个文件夹可以整体拷走 |
-| 绿色便携版 | `dist/中文语音工坊_v2.0.0_Win64绿色便携版.zip` | 解压到任意目录，双击 `中文语音工坊.exe` |
-| 安装包 | `dist/中文语音工坊_v2.0.0_Setup.exe` | 需本机装有 Inno Setup 6 才能编出来；安装后出现在开始菜单 |
+| 绿色便携版 | `dist/中文语音工坊_v2.2.0_Win64绿色便携版.zip` | 解压到任意目录，双击 `中文语音工坊.exe` |
+| 安装包 | `dist/中文语音工坊_v2.2.0_Setup.exe` | 需本机装有 Inno Setup 6 才能编出来；安装后出现在开始菜单 |
+| macOS 应用包 | `dist/中文语音工坊.app` | 在 macOS 上构建产出，可直接双击或拖进 Applications |
+| macOS 磁盘映像 | `dist/Doc2AudioStudio_v2.2.0_macOS_arm64.dmg` | 需 macOS 的 `hdiutil`，内含 Applications 拖拽替身 |
+| Linux 目录版 | `dist/Doc2AudioStudio/中文语音工坊` | 需 `chmod +x`（构建脚本已赋 755） |
+| Linux 压缩包 | `dist/Doc2AudioStudio_v2.2.0_Linux_x86_64.tar.gz` | 解压即用；装了 `appimagetool` 时还会多一个 `.AppImage` |
 
-> 桌面版不需要安装 Python、不需要装 ffmpeg。ffmpeg 已被打进 `_internal/bin/ffmpeg.exe`。
+> 桌面版不需要安装 Python、不需要装 ffmpeg。ffmpeg 已被打进 `_internal/bin/ffmpeg`（Windows 为 `ffmpeg.exe`）。
 
 ### 3. 自己构建
 
@@ -135,12 +146,21 @@ python -m pip install -r requirements-desktop.txt
 python scripts/build_desktop.py
 ```
 
-产物：
+脚本会**自动识别当前系统**（Windows / Darwin / Linux），选用对应的 spec 与打包方式：
 
 ```
-dist/Doc2AudioStudio/中文语音工坊.exe          # 主程序（约 28 MB）
-dist/Doc2AudioStudio/_internal/               # 运行时（frontend / assets / bin / certifi …）
-dist/中文语音工坊_v2.0.0_Win64绿色便携版.zip   # 约 142 MB
+# Windows
+dist/Doc2AudioStudio/中文语音工坊.exe            # 主程序
+dist/Doc2AudioStudio/_internal/                 # 运行时（frontend / assets / bin / certifi …）
+dist/中文语音工坊_v2.2.0_Win64绿色便携版.zip     # 约 142 MB
+
+# macOS
+dist/中文语音工坊.app                            # 图标取自 assets/app.icns
+dist/Doc2AudioStudio_v2.2.0_macOS_arm64.dmg
+
+# Linux
+dist/Doc2AudioStudio/中文语音工坊
+dist/Doc2AudioStudio_v2.2.0_Linux_x86_64.tar.gz
 ```
 
 常用参数：
@@ -148,13 +168,13 @@ dist/中文语音工坊_v2.0.0_Win64绿色便携版.zip   # 约 142 MB
 | 参数 | 说明 |
 | :--- | :--- |
 | `--clean` | 构建前清掉 `build/work`（换了依赖或改了 spec 时用） |
-| `--skip-zip` | 只出目录，不打 ZIP（本地调试最快） |
-| `--pack-only` | 不重新编译，只对现有 `dist` 重打 ZIP 与安装包 |
-| `--no-installer` | 不尝试编译 Inno Setup 安装包 |
+| `--skip-zip` | 只出目录，不打平台分发包（本地调试最快） |
+| `--pack-only` | 不重新编译，只对现有 `dist` 重打 ZIP / DMG / tar.gz |
+| `--no-installer` | Windows 下不尝试编译 Inno Setup 安装包 |
 
-构建脚本会自己完成：生成图标 → 检查依赖 → 准备 `bin/ffmpeg.exe` → PyInstaller → 校验产物结构 → 打 ZIP（附 `使用说明.txt`）→ 若检测到 `ISCC.exe` 则编 `Setup.exe`。
+构建脚本会自己完成：生成图标（`app.ico` / `app.png` / `app.icns`）→ 检查依赖 → 准备内置 `ffmpeg`（非 Windows 自动 `chmod 755`）→ PyInstaller → 校验产物结构 → 按平台封装（ZIP+Setup / DMG / tar.gz+AppImage）。
 
-产物验证（会真的启动 exe 并等 `/api/health`）：
+产物验证（会真的启动程序并等 `/api/health`，仅 Windows 有该脚本）：
 
 ```bash
 python scripts/verify_build.py
@@ -170,26 +190,28 @@ python desktop_app.py
 
 | 能力 | 说明 |
 | :--- | :--- |
-| 原生窗口 | 1360×880 独立窗口，带应用图标，无地址栏 |
+| 原生窗口 | 1360×880 独立窗口，带应用图标，无地址栏；macOS 走 WKWebView（`cocoa`），Linux 走 GTK/Qt |
 | 启动过渡页 | 浅色卡片 + 旋转动画 +「正在初始化语音引擎，请稍候」，health 就绪后平滑切主界面 |
-| WebView2 缺失降级 | 检测不到 WebView2 时自动改用默认浏览器打开，不报错退出 |
-| 原生「另存为」 | 桌面壳内点下载弹 Windows 保存框，可以选任意目录，而不是只能落到浏览器的下载目录 |
-| 📂 输出目录 | 顶栏按钮，用资源管理器打开 `data/outputs` |
-| 📂 定位 | 成品区、分章列表、批量队列、历史记录每条都有，`explorer /select,` 高亮定位文件 |
-| ℹ 关于 | 显示版本、运行模式、数据路径、ffmpeg 来源、`.doc` 支持情况，一键打开日志/数据目录 |
-| 版本徽标 | 顶栏标题旁显示 `v2.0 桌面版`（网页模式显示 `v2.0`） |
-| 单实例 | 命名互斥锁 `Local\Doc2AudioZHStudio_SingleInstance_Mutex`；再点一次会把已开的窗口拉到前台 |
+| WebView 缺失降级 | Windows 缺 WebView2、Linux 缺 WebKitGTK/Qt 时自动改用默认浏览器打开，不报错退出 |
+| 原生「另存为」 | 桌面壳内点下载弹系统保存框（pywebview 原生对话框，回退 Tk），可以选任意目录 |
+| 📂 输出目录 | 顶栏按钮：Windows `explorer`、macOS `open`、Linux `xdg-open`；Docker 部署下自动隐藏 |
+| 📂 定位 | 成品区、分章列表、批量队列、历史记录每条都有：`explorer /select,`、Finder `open -R`、Linux `nautilus --select` / `dbus-send`，失败退到父目录 |
+| ℹ 关于 | 显示版本、运行平台、运行模式（桌面 / 源码 / Docker）、数据路径、ffmpeg 来源、`.doc` 支持情况 |
+| 版本徽标 | 顶栏标题旁显示 `v2.2 桌面版`（网页模式显示 `v2.2`） |
+| 单实例 | Windows 命名互斥锁 `Local\Doc2AudioZHStudio_SingleInstance_Mutex`；macOS / Linux 对 `data/.desktop.lock` 加 `fcntl.flock` 排他锁，锁文件记录 PID 与端口，再次启动直接把浏览器指向运行中的实例 |
 | 端口自适应 | 从 18000 起探测 100 个端口，全占则交给系统分配，不跟 `python app.py` 抢 8000 |
-| 优雅退出 | 关窗时取消进行中的任务 → 停 Uvicorn → 清理 `data/tmp` → 释放互斥锁，不留残留进程 |
+| 优雅退出 | 关窗时取消进行中的任务 → 停 Uvicorn → 清理 `data/tmp` → 释放锁（Windows 关句柄 / POSIX 解锁并删锁文件） |
 
 ### 5. 数据与日志位置
 
 | 场景 | 数据目录 |
 | :--- | :--- |
-| 绿色便携版 | `exe 同级 /data`（整个文件夹可拷到 U 盘） |
-| 安装版（目录可写） | 同上 |
-| 安装版（目录只读，如 Program Files） | `%LOCALAPPDATA%\Doc2AudioStudio\data` |
-| 自定义 | 启动前设 `DOC2AUDIO_DATA_DIR` 环境变量 |
+| Windows 绿色便携版 | `exe 同级 /data`（整个文件夹可拷到 U 盘） |
+| Windows 安装版（目录只读，如 Program Files） | `%LOCALAPPDATA%\Doc2AudioStudio\data` |
+| macOS 桌面版 | `~/Library/Application Support/Doc2AudioStudio/data`（`.app` 内部只读，绝不写进去） |
+| Linux 桌面版 / AppImage | `$XDG_DATA_HOME/doc2audio-zh-studio`，默认 `~/.local/share/doc2audio-zh-studio` |
+| Docker 容器 | `/app/data`（由 compose 挂到宿主 `./data`） |
+| 自定义 | 启动前设 `DOC2AUDIO_DATA_DIR` 环境变量（优先级最高） |
 | 源码态 | 项目根 `/data` |
 
 目录内容：
@@ -212,6 +234,53 @@ data/
 1. **`sys.stdout` / `sys.stderr` 为 `None`** —— `--windowed` 打包后它们真的是 `None`，而 uvicorn 的 formatter 会调 `stream.isatty()`，直接崩。桌面入口先把它们替换成写日志的代理对象（`isatty()` 返回 `False`，`fileno()` 抛 `OSError`），再 import 后端。
 2. **`subprocess` 默认会闪黑窗** —— Windows 下所有外部进程调用都带 `creationflags=subprocess.CREATE_NO_WINDOW`，统一走 `audio_merger.no_window_kwargs()` / `run_hidden()`。
 3. **pydub 的 `export()` 内部自己起子进程** —— 无法传标志，导出 MP3 时会闪一下黑窗。所以 `export_mp3()` 改成自己把 PCM 通过管道喂给 ffmpeg（`-f s16le … pipe:0`），失败才回退 `audio.export()`（宁可闪一下也不丢功能）。
+
+---
+
+## 二·五、Docker / 局域网团队部署
+
+适合「不想每人装一遍，让全组用同一个语音工坊」的场景。镜像基于 `python:3.12-slim`，自带系统 `ffmpeg`，只有语音合成需要外网。
+
+### 1. 一键启动
+
+```bash
+git clone https://github.com/ruY9527/doc2audio-zh-studio.git
+cd doc2audio-zh-studio
+docker compose up -d --build
+```
+
+- 自己访问：<http://127.0.0.1:8000>
+- 同事访问：`http://<你的内网 IP>:8000`（`ipconfig` / `ifconfig` 查一下）
+- 换端口：`DOC2AUDIO_PORT=8080 docker compose up -d`
+
+不用 compose 也可以：
+
+```bash
+docker build -t doc2audio-zh-studio:2.2.0 .
+docker run -d --name doc2audio -p 8000:8000 \
+  -v "$PWD/data:/app/data" \
+  -e DOC2AUDIO_ACCESS_TOKEN=你的口令 \
+  doc2audio-zh-studio:2.2.0
+```
+
+容器内固定 `DOC2AUDIO_DOCKER=1`、`DOC2AUDIO_HOST=0.0.0.0`、`DOC2AUDIO_DATA_DIR=/app/data`，并带有 `HEALTHCHECK`（探测 `/api/health`）。前端会据此自动隐藏「📂 输出目录」与「📂 定位」按钮 —— 这些按钮在服务器上点了也没用，直接隐藏比点了报错更省心。
+
+### 2. 可选访问口令
+
+默认免密，适合可信内网。想加一道门：
+
+```bash
+DOC2AUDIO_ACCESS_TOKEN=your-secret docker compose up -d
+# 或在 .env 里写 DOC2AUDIO_ACCESS_TOKEN=your-secret
+```
+
+设置后浏览器首次访问会看到口令页，输对一次写入 Cookie（7 天）；也可用请求头 `X-Access-Token` 或 `?token=` 直接进入。`/api/health` 始终免密，方便容器探活与监控。
+
+### 3. 数据与升级
+
+- 所有用户数据都落在宿主 `./data`：音频、字幕、ZIP、读音词典、BGM 曲库、场景预设、历史记录。容器重建不丢。
+- 升级：`git pull && docker compose up -d --build`
+- 旧版 `.doc` 需要 LibreOffice。基础镜像没装（会让镜像大 400MB+），确需时在 Dockerfile 里追加 `apt-get install -y libreoffice-writer`，或干脆让同事先另存为 `.docx`。
 
 ---
 
@@ -556,21 +625,25 @@ python -m pip install -r requirements-dev.txt
 
 ### 自动发布
 
-`.github/workflows/release.yml` 负责出安装包，全程由 GitHub 自己的 `GITHUB_TOKEN` 完成，本地不需要任何 API 凭证：
+`.github/workflows/release.yml` 负责三端构建与发布，全程由 GitHub 自己的 `GITHUB_TOKEN` 完成，本地不需要任何 API 凭证：
 
 ```bash
-git tag -a v2.0.0 -m "中文语音工坊 · Doc2Audio v2.0.0"
-git push origin v2.0.0
+git tag -a v2.2.0 -m "中文语音工坊 · Doc2Audio v2.2.0"
+git push origin v2.2.0
 ```
 
-推送 `v*` 形式的标签后，它会依次：
+推送 `v*` 形式的标签后，三端并行跑，最后统一发布：
 
-1. 在 `windows-latest` + Python 3.13 上装 `requirements-desktop.txt` 与 `pymupdf`；
-2. 跑 `scripts/ci_check.py` 与全量 `pytest`（`DOC2AUDIO_LIVE=0`，真实合成用例自动跳过）；
-3. `choco install innosetup` 装好 Inno Setup（装不上则只出绿色便携版）；
-4. `python scripts/build_desktop.py` 编出 exe、绿色便携版 ZIP 与安装包；
-5. `python scripts/verify_build.py` 真启 exe 等 `/api/health`（`continue-on-error`，无 GUI 的 runner 上失败不阻塞发布）；
-6. 把 dist 里的产物改成 ASCII 名（`Doc2AudioStudio_v2.0.0_Setup.exe` / `Doc2AudioStudio_v2.0.0_Win64_Portable.zip`），删掉同名旧 Release，再作为附件发布，同时留一份 Actions Artifact（保留 30 天）。
+| Job | Runner | 产物 |
+| :--- | :--- | :--- |
+| `build-windows` | `windows-latest` | `Doc2AudioStudio_v{ver}_Win64_Portable.zip` + `Doc2AudioStudio_v{ver}_Setup.exe` |
+| `build-macos` | `macos-latest`（Apple Silicon） | `Doc2AudioStudio_v{ver}_macOS_arm64.dmg` |
+| `build-linux` | `ubuntu-latest` | `Doc2AudioStudio_v{ver}_Linux_x86_64.tar.gz`（装了 `appimagetool` 时另出 `.AppImage`） |
+| `publish-release` | `ubuntu-latest` | 汇总三端附件 + `SHA256SUMS.txt` 一次性发布 |
+
+每个构建 job 都先跑 `scripts/ci_check.py` 与全量 `pytest`（`DOC2AUDIO_LIVE=0`，真实合成用例自动跳过），再执行 `python scripts/build_desktop.py`；脚本按 runner 的操作系统自动选 spec 与封装方式，因此同一份 workflow 不需要平台分支。所有测试与构建调用的 ffmpeg 都来自 `audio_merger.ensure_ffmpeg()`，脚本里没有任何硬编码的本地路径。
+
+`publish-release` 会先 `gh release delete <tag> --yes --cleanup-tag=false` 清掉同名旧 Release（否则 `softprops/action-gh-release` 会复用并保留旧附件），再上传 ASCII 命名的新附件与校验文件。三端的 Actions Artifact 也会保留 30 天。
 
 也可以在 Actions 页面手动触发，填入一个已存在的标签名。
 

@@ -36,7 +36,9 @@ jobs:
         run: python -m compileall -q backend app.py scripts tests
 
       - name: 前端 JS 语法检查
-        run: node --check frontend/app.js
+        run: |
+          node --check frontend/app.js
+          node --check docs/app.js
 
       - name: 前端资源完整性
         run: |
@@ -45,6 +47,16 @@ jobs:
           test -s frontend/app.js
           grep -q "styles.css" frontend/index.html
           grep -q "app.js" frontend/index.html
+
+      - name: 容器与多平台配置检查
+        run: |
+          python -m pip install pyyaml
+          test -s Dockerfile
+          test -s docker-compose.yml
+          test -s .dockerignore
+          test -s build/doc2audio_macos.spec
+          test -s build/doc2audio_linux.spec
+          python -c "import yaml; yaml.safe_load(open('docker-compose.yml',encoding='utf-8')); yaml.safe_load(open('.github/workflows/release.yml',encoding='utf-8')); print('YAML OK')"
 
       - name: 仓库卫生检查
         run: |

@@ -1,9 +1,14 @@
 """生成应用图标：靛蓝圆角方形 + 文档页 + 声波。
 
-输出：
+输出（三端共用一套矢量绘制逻辑，避免图标风格在不同平台漂移）：
+
 - ``assets/app.ico``：多尺寸（16/32/48/64/128/256），供任务栏、桌面快捷方式、
   Inno Setup 安装向导与 exe 图标使用；
-- ``assets/app.png``：256×256，供启动过渡页、关于弹窗与网页 favicon 兜底。
+- ``assets/app.png``：256×256，供启动过渡页、关于弹窗、Linux 窗口与网页 favicon；
+- ``assets/app.icns``：macOS 专用多分辨率图标集（`.app` / `.dmg` 里用它）。
+
+.icns 直接由 Pillow 写 ``format="ICNS"``，因此在 Windows / Linux 上也能生成，
+不需要 macOS 的 ``iconutil``。
 
 用法：``python scripts/generate_icon.py``
 """
@@ -17,6 +22,9 @@ ASSETS_DIR = ROOT / "assets"
 
 #: 图标尺寸集合（Windows 图标规范）
 SIZES = (16, 32, 48, 64, 128, 256)
+
+#: macOS ICNS 支持的尺寸（Pillow 只接受这几个值作为单图存的尺寸）
+ICNS_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 
 #: 主色（与前端 --primary 一致）
 PRIMARY = (37, 99, 235)
@@ -115,11 +123,14 @@ def render_icon(size: int = 256):
     return canvas
 
 
-def build(sizes=SIZES, out_dir: Path = ASSETS_DIR) -> "tuple[Path, Path]":
-    """生成 ``app.ico`` 与 ``app.png``，返回两个路径。"""
+def build(
+    sizes=SIZES, out_dir: Path = ASSETS_DIR, icns_size: int = 512
+) -> "tuple[Path, Path, Path]":
+    """生成 ``app.ico`` / ``app.png`` / ``app.icns``，返回三个路径。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     ico_path = out_dir / "app.ico"
     png_path = out_dir / "app.png"
+    icns_path = out_dir / "app.icns"
 
     images = [render_icon(size) for size in sizes]
     largest = images[-1] if images else render_icon(256)
@@ -127,7 +138,23 @@ def build(sizes=SIZES, out_dir: Path = ASSETS_DIR) -> "tuple[Path, Path]":
 
     # PIL 写 ico 时用 sizes 参数从最大图重采样，质量最稳
     largest.save(ico_path, format="ICO", sizes=[(s, s) for s in sizes])
-    return ico_path, png_path
+
+    build_icns(icns_path, icns_size)
+    return ico_path, png_path, icns_path
+
+
+def build_icns(target: Path, size: int = 512) -> Path:
+    """写出 macOS ``.icns``。
+
+    Pillow 允许直接以 ``format="ICNS"`` 保存，尺寸必须是 ICNS 规范支持的
+    值；这里默认 512，等同于 Retina 下 256pt 的清晰度，也兼顾体积。
+    """
+    if size not in ICNS_SIZES:
+        size = 512
+    icon = render_icon(size)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    icon.save(target, format="ICNS")
+    return target
 
 
 def main() -> int:
@@ -137,9 +164,10 @@ def main() -> int:
         print("[FAIL] 需要 Pillow：python -m pip install pillow")
         return 1
 
-    ico, png = build()
+    ico, png, icns = build()
     print(f"[PASS] 图标已生成：{ico}（{ico.stat().st_size} 字节）")
     print(f"[PASS] 预览图已生成：{png}（{png.stat().st_size} 字节）")
+    print(f"[PASS] macOS 图标已生成：{icns}（{icns.stat().st_size} 字节）")
     return 0
 
 
