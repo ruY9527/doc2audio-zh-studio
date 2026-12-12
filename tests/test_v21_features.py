@@ -563,16 +563,16 @@ class TestCheckUpdate:
 # ============================================================
 class TestVersionAndWiring:
     def test_version_files_synced(self):
-        assert config.VERSION == "2.2.0"
-        assert config.APP_VERSION == "2.2.0"
-        assert app.version == "2.2.0"
+        assert config.VERSION == "2.3.0"
+        assert config.APP_VERSION == "2.3.0"
+        assert app.version == "2.3.0"
         installer = (ROOT / "build" / "installer.iss").read_text(encoding="utf-8")
-        assert 'MyAppVersion "2.2.0"' in installer
+        assert 'MyAppVersion "2.3.0"' in installer
         build_script = (ROOT / "scripts" / "build_desktop.py").read_text(encoding="utf-8")
-        assert 'VERSION = "2.2.0"' in build_script
+        assert 'VERSION = "2.3.0"' in build_script
         releases = (ROOT / "docs" / "data" / "releases.js").read_text(encoding="utf-8")
-        assert 'version: "2.2.0"' in releases
-        assert releases.index('version: "2.2.0"') < releases.index('version: "2.1.0"')
+        assert 'version: "2.3.0"' in releases
+        assert releases.index('version: "2.3.0"') < releases.index('version: "2.2.0"')
         roadmap = (ROOT / "docs" / "data" / "roadmap.js").read_text(encoding="utf-8")
         assert "version: \"v2.1\"" in roadmap
         assert "version: \"v2.2\"" in roadmap

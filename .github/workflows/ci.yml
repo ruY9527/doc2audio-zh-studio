@@ -61,14 +61,14 @@ jobs:
       - name: 仓库卫生检查
         run: |
           echo "--- 不该被提交的文件 ---"
-          offenders=$(git ls-files | grep -vE '\.gitkeep$' | grep -E '^(data/(outputs|tmp|previews|subtitles|archives)/.+|data/history\.json|run\.log|run\.err)$' || true)
+          offenders=$(git ls-files | grep -vE '\.gitkeep$' | grep -E '^(data/(outputs|tmp|previews|subtitles|archives|videos)/.+|data/history\.json|data/ai_settings\.json|run\.log|run\.err)$' || true)
           if [ -n "$offenders" ]; then
             echo "$offenders"
             echo "::error::运行时产物被提交进仓库了"
             exit 1
           fi
           echo "--- 目录占位文件 ---"
-          for d in outputs tmp previews subtitles archives; do
+          for d in outputs tmp previews subtitles archives videos; do
             test -f "data/$d/.gitkeep" || { echo "::error::缺少 data/$d/.gitkeep"; exit 1; }
           done
           echo OK

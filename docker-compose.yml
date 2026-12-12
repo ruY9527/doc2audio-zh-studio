@@ -18,7 +18,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: doc2audio-zh-studio:2.2.0
+    image: doc2audio-zh-studio:2.3.0
     container_name: doc2audio
     restart: unless-stopped
 

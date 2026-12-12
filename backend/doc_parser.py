@@ -579,6 +579,73 @@ def self_list_role(line: str) -> str:
     return detect_role(_PPTX_BULLET_RE.sub("", line or "").strip() or line)
 
 
+@dataclass
+class SlideScript:
+    """V2.3：一页幻灯片的结构化内容及其讲稿。"""
+
+    index: int
+    title: str = ""
+    body: str = ""
+    notes: str = ""
+    script: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "index": self.index,
+            "title": self.title,
+            "body": self.body,
+            "notes": self.notes,
+            "script": self.script,
+        }
+
+
+def parse_pptx_slides(path: Path, mode: str = "smart") -> List[SlideScript]:
+    """V2.3：逐页提取标题 / 正文 / 备注，并按模式生成该页讲稿。
+
+    与 :func:`parse_pptx` 完全独立——原有解析行为保持不变。空页也会返回，
+    便于视频合成时按默认时长停留。
+    """
+    try:
+        from pptx import Presentation
+    except ImportError as exc:  # pragma: no cover
+        raise DocParseError("当前环境缺少 python-pptx，无法解析 .pptx 文件。", 500) from exc
+
+    if mode not in config.PPTX_MODES:
+        mode = "smart"
+    try:
+        presentation = Presentation(str(path))
+    except Exception as exc:
+        raise DocParseError(
+            "无法读取该 .pptx 文件，可能文件已损坏或并非标准 PowerPoint 文档，请重新导出后再试。"
+        ) from exc
+
+    slides: List[SlideScript] = []
+    for index, slide in enumerate(presentation.slides, start=1):
+        title = _pptx_slide_title(slide)
+        body_lines = _pptx_slide_lines(slide)
+        if title and body_lines and body_lines[0] == title:
+            body_lines = body_lines[1:]
+        body = "\n".join(body_lines)
+        notes = "\n".join(_pptx_slide_notes(slide))
+
+        if mode == "notes_only":
+            script = notes
+        elif mode == "slides_and_notes":
+            script = "\n".join(part for part in (title, body, notes) if part)
+        else:  # smart：备注优先
+            script = notes if notes.strip() else "\n".join(part for part in (title, body) if part)
+        slides.append(
+            SlideScript(
+                index=index,
+                title=title,
+                body=body,
+                notes=notes,
+                script=script.strip(),
+            )
+        )
+    return slides
+
+
 # ---------------------------------------------------------------------------
 # .pdf
 # ---------------------------------------------------------------------------

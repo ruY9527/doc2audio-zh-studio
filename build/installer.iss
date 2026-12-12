@@ -1,13 +1,13 @@
 ; ============================================================
 ; 中文语音工坊 · Doc2Audio —— Inno Setup 安装包脚本（简体中文）
 ; 编译方式：ISCC.exe build\installer.iss
-; 产物：dist\中文语音工坊_v2.2.0_Setup.exe
+; 产物：dist\中文语音工坊_v2.3.0_Setup.exe
 ; 要求：先执行 python scripts\build_desktop.py 生成 dist\Doc2AudioStudio\
 ; ============================================================
 
 #define MyAppName "中文语音工坊"
 #define MyAppNameEn "Doc2Audio Studio"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.3.0"
 #define MyAppPublisher "ruY9527"
 #define MyAppURL "https://github.com/ruY9527/doc2audio-zh-studio"
 #define MyAppExeName "中文语音工坊.exe"

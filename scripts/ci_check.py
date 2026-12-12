@@ -58,6 +58,8 @@ def _modules() -> str:
     from fastapi.testclient import TestClient  # noqa: F401
     from uvicorn import Config  # noqa: F401
 
+    import backend.ai_rewriter  # noqa: F401
+    import backend.video_exporter  # noqa: F401
     import backend.config  # noqa: F401
     import backend.doc_parser  # noqa: F401
     import backend.main  # noqa: F401
@@ -70,7 +72,7 @@ def _modules() -> str:
     import backend.text_processor  # noqa: F401
     import backend.tts_engine  # noqa: F401
 
-    return "backend 12 模块 + 全部第三方依赖导入成功"
+    return "backend 14 模块 + 全部第三方依赖导入成功"
 
 
 def _audioop() -> str:
@@ -254,13 +256,15 @@ def _api() -> str:
     body = health.json()
     if body.get("ffmpeg", {}).get("ok") is not True:
         raise AssertionError("health 报告 ffmpeg 不可用")
-    if body.get("version") != "2.2.0":
+    if body.get("version") != "2.3.0":
         raise AssertionError(f"版本号异常：{body.get('version')}")
     for route in (
         "/api/pronunciation",
         "/api/bgm",
         "/api/presets",
         "/api/desktop/check-update",
+        "/api/ai/settings",
+        "/api/video/capabilities",
     ):
         resp = client.get(route)
         if resp.status_code != 200:
@@ -297,6 +301,17 @@ def _api() -> str:
     return "health/voices/stats/clean-text/mark-pauses/静态资源 全通"
 
 
+def _v23_hygiene() -> str:
+    """V2.3 仓库卫生：视频目录占位文件 + AI 密钥不得入库。"""
+    keep = ROOT / "data" / "videos" / ".gitkeep"
+    if not keep.exists():
+        raise FileNotFoundError("缺少 data/videos/.gitkeep（V2.3 讲解视频输出目录）")
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    if "ai_settings.json" not in gitignore:
+        raise AssertionError(".gitignore 未忽略 data/ai_settings.json（API Key 可能入库）")
+    return "data/videos/.gitkeep 存在 · ai_settings.json 已忽略"
+
+
 def _frontend() -> str:
     html = ROOT / "frontend" / "index.html"
     css = ROOT / "frontend" / "styles.css"
@@ -309,6 +324,7 @@ def _frontend() -> str:
         "styles.css", "app.js", "modeSwitch", "batchView", "subtitleToggle",
         "previewSelectionBtn", "pronDictBtn", "bgmToggle", "exportFormatSelect",
         "scenePresetSelect", "saveProjectBtn", "checkUpdateBtn",
+        "aiRewriteBtn", "aiModal", "exportVideoMode", "m4bOptions", "videoPlayer",
     ):
         if needle not in html_text:
             raise AssertionError(f"index.html 缺少 {needle}")
@@ -317,6 +333,7 @@ def _frontend() -> str:
         "PAUSE_TOKEN_RE", "DIRECTIVE_RE", "stripControlTags", "batchUpload",
         "selectionInfo", "toggleSelectionPreview", "renderPronRules",
         "collectBgmConfig", "buildProject", "checkUpdateBtn",
+        "startAiRewrite", "stagePptxForVideo", "onVideoComplete", "updateM4bOptions",
     ):
         if needle not in js_text:
             raise AssertionError(f"app.js 缺少 {needle}")
@@ -337,6 +354,7 @@ def main() -> int:
     check("防断续（不按逗号切分）", _no_comma_split)
     check("字幕生成", _subtitles)
     check("文档解析能力", _doc_parser)
+    check("V2.3 仓库卫生", _v23_hygiene)
     check("HTTP 接口", _api)
     check("前端资源", _frontend)
 

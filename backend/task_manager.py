@@ -240,6 +240,7 @@ async def render_document(
     mp3_bitrate: str = "128k",
     loudnorm: bool = False,
     bgm: Optional[Dict[str, Any]] = None,
+    cover_path: Optional[Path] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """把一份文档渲染成 MP3（可含字幕、可分章），返回 ``(record, 语音块数)``。
 
@@ -298,6 +299,7 @@ async def render_document(
                 mp3_bitrate=mp3_bitrate,
                 loudnorm=loudnorm,
                 bgm=bgm,
+                cover_path=cover_path,
             )
             total_segments += child["segment_count"]
             chapter_results.append(
@@ -383,6 +385,7 @@ async def render_document(
         mp3_bitrate=mp3_bitrate,
         loudnorm=loudnorm,
         bgm=bgm,
+        cover_path=cover_path,
     )
     total_segments = result["segment_count"]
     record = _build_record(
@@ -437,6 +440,7 @@ async def render_single_track(
     mp3_bitrate: str = "128k",
     loudnorm: bool = False,
     bgm: Optional[Dict[str, Any]] = None,
+    cover_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """渲染一条音轨（单章或单文件）：合成 → 拼接 → BGM 后期 → 导出 → 字幕。"""
 
@@ -460,6 +464,24 @@ async def render_single_track(
     )
     if use_pronunciation_dict:
         apply_to_segments(segments, pronunciation_manager.enabled())
+
+    fmt = config.normalize_export_format(export_format)
+    # M4B 需要一级标题的毫秒级边界：整条音轨仍一次合成，仅给片段打章节标记。
+    if fmt == "m4b" and not chapter_title:
+        chapter_blocks = split_chapters(text)
+        if chapter_blocks:
+            by_title = {b.title: b.index for b in chapter_blocks}
+            current_index = 0
+            current_title = ""
+            for seg in segments:
+                bare = strip_control_tags(seg.text).strip() if seg.type == "speech" else ""
+                hit = next((title for title in by_title if bare == title or bare.startswith(title)), None)
+                if hit:
+                    current_index = by_title[hit]
+                    current_title = hit
+                seg.chapter_index = current_index
+                seg.chapter_title = current_title
+
     merged = merge_segments_for_synthesis(segments)
     speech_segments = [(i, s) for i, s in enumerate(merged) if s.type == "speech"]
     if not speech_segments:
@@ -511,7 +533,12 @@ async def render_single_track(
     loop = asyncio.get_running_loop()
     audio, stats = await loop.run_in_executor(
         None,
-        lambda: build_track(merged, audio_paths, collect_timing=generate_subtitles),
+        lambda: build_track(
+            merged,
+            audio_paths,
+            collect_timing=generate_subtitles or fmt == "m4b",
+            collect_chapters=fmt == "m4b" or bool(chapter_title),
+        ),
     )
 
     voice_total_ms = duration_ms(audio)
@@ -548,9 +575,17 @@ async def render_single_track(
     ext = config.EXPORT_FORMATS[fmt]["ext"]
     audio_filename = _unique_output_name(f"{stem}{ext}")
     dest = config.OUTPUT_DIR / audio_filename
+    export_kwargs: Dict[str, Any] = {}
+    if fmt == "m4b":
+        export_kwargs = {
+            "chapters": stats.get("chapters") or [],
+            "cover_path": cover_path,
+            "title": Path(audio_filename).stem,
+            "intro_ms": intro_ms,
+        }
     await loop.run_in_executor(
         None,
-        lambda: export_audio(final_audio, dest, fmt, bitrate=mp3_bitrate),
+        lambda: export_audio(final_audio, dest, fmt, bitrate=mp3_bitrate, **export_kwargs),
     )
 
     subtitles: Dict[str, str] = {}
@@ -767,6 +802,7 @@ class TaskManager:
         mp3_bitrate: str = "128k",
         loudnorm: bool = False,
         bgm: Optional[Dict[str, Any]] = None,
+        cover_path: Optional[Path] = None,
     ) -> None:
         work_dir = config.TMP_DIR / f"task_{state.task_id}"
         try:
@@ -809,6 +845,7 @@ class TaskManager:
                 mp3_bitrate=mp3_bitrate,
                 loudnorm=loudnorm,
                 bgm=bgm,
+                cover_path=cover_path,
             )
             state.total_segments = state.total_segments or seg_count
             self._update(state, status=STAGE_DONE, progress=100, message="合成完成")
@@ -1036,6 +1073,7 @@ class BatchManager:
                         mp3_bitrate=batch.params.get("mp3_bitrate", "128k"),
                         loudnorm=batch.params.get("loudnorm", False),
                         bgm=batch.params.get("bgm"),
+                        cover_path=batch.params.get("cover_path"),
                         on_progress=on_progress,
                         cancel_check=lambda: batch.cancel_requested,
                         progress_base=base,
@@ -1145,7 +1183,8 @@ def _unique_output_name(name: str, *, default_ext: str = ".mp3") -> str:
     base = sanitize_filename(name) or "语音合成"
     path = Path(base)
     stem = path.stem or "语音合成"
-    ext = path.suffix.lower() if path.suffix.lower() in {".mp3", ".wav", ".m4a"} else default_ext
+    allowed_exts = {info["ext"] for info in config.EXPORT_FORMATS.values()}
+    ext = path.suffix.lower() if path.suffix.lower() in allowed_exts else default_ext
     candidate = f"{stem}{ext}"
     counter = 1
     while (config.OUTPUT_DIR / candidate).exists():

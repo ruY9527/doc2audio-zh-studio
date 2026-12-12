@@ -1,6 +1,6 @@
 name: Release
 
-# 打一个 v* 标签（例如 v2.2.0）即自动在三端并行构建桌面版：
+# 打一个 v* 标签（例如 v2.3.0）即自动在三端并行构建桌面版：
 #   Windows（便携 ZIP + Inno Setup 安装包）、macOS（.dmg）、Linux（.tar.gz）
 # 最后由 publish-release 统一汇总发布一个带全部附件 + SHA256SUMS.txt 的 Release。
 # 也可以在 Actions 页面手动触发，填一个已存在的标签名。
@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的标签（需已存在，例如 v2.2.0）"
+        description: "要发布的标签（需已存在，例如 v2.3.0）"
         required: true
-        default: "v2.2.0"
+        default: "v2.3.0"
 
 concurrency:
   group: release-${{ github.ref }}
@@ -88,7 +88,7 @@ jobs:
 
       - name: 重命名为 ASCII 资产名
         # GitHub Release 会把附件名里的非 ASCII 字符整段丢弃，
-        # 「中文语音工坊_v2.2.0_Setup.exe」会变成「_v2.2.0_Setup.exe」。
+        # 「中文语音工坊_v2.3.0_Setup.exe」会变成「_v2.3.0_Setup.exe」。
         # 因此发布前统一改成 ASCII 名，本地 dist 仍保留中文名。
         shell: pwsh
         run: |

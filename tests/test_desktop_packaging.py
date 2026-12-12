@@ -223,7 +223,7 @@ class TestDesktopApi:
         assert data["version"] == config.VERSION
         assert data["run_mode"] in config.RUN_MODE_LABELS
         assert "folders" in data
-        assert set(data["folders"]) == {"outputs", "subtitles", "archives", "data", "logs"}
+        assert set(data["folders"]) == {"outputs", "videos", "subtitles", "archives", "data", "logs"}
 
     def test_info_contains_ffmpeg_state(self, client):
         data = client.get("/api/desktop/info").json()

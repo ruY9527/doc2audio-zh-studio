@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 APP_NAME = "中文语音工坊"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 ENTRY = str(ROOT / "desktop_app.py")
 ICON = str(ROOT / "assets" / "app.png")
 
@@ -85,6 +85,11 @@ HIDDEN_IMPORTS = [
     "docx",
     "pptx",
     "pypdf",
+    "httpx",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "PIL.ImageOps",
     # 桌面壳：Linux 上 pywebview 需要 GTK（WebKitGTK）或 Qt 后端
     "webview",
     "webview.platforms.gtk",

@@ -26,7 +26,10 @@ window.ROADMAP = {
         { title: "场景预设与 .d2a 工程", desc: "3 套内置预设 + 自定义保存、工程文件与自动草稿恢复", version: "v2.1" },
         { title: "macOS / Linux 桌面版", desc: "复用同一套前端与引擎：macOS .app / .dmg（WKWebView），Linux .tar.gz / AppImage", version: "v2.2" },
         { title: "Docker / 局域网团队部署", desc: "一条 docker compose 命令起服务，./data 持久化，可选内网访问口令", version: "v2.2" },
-        { title: "三端自动发布与官网智能下载", desc: "Actions 并行构建三端 Release，官网按访客系统自动推荐下载", version: "v2.2" }
+        { title: "三端自动发布与官网智能下载", desc: "Actions 并行构建三端 Release，官网按访客系统自动推荐下载", version: "v2.2" },
+        { title: "AI 一键润色为口播稿", desc: "书面转口播 / 双人播客 / 精华速听 / 无损标节奏，流式改写与彩色 Diff 对比", version: "v2.3" },
+        { title: "PPT 一键讲解视频 (.mp4)", desc: "逐页配音、BGM 与烧录字幕，720p/1080p 一键出片并支持自定义幻灯片图片", version: "v2.3" },
+        { title: "更多专业格式导出 (.wav/.m4b)", desc: "WAV 无损与带真实章节书签、封面流的标准 M4B 有声书", version: "v2.3" }
       ]
     },
     {
@@ -45,16 +48,8 @@ window.ROADMAP = {
       status: "next",
       items: [
         {
-          title: "AI 一键润色为口播稿",
-          desc: "把书面语自动改写成适合朗读的短句与口语节奏，再交给合成"
-        },
-        {
           title: "可插拔本地离线引擎",
           desc: "接入 IndexTTS / CosyVoice / Qwen3-TTS，支持音色克隆与完全离线"
-        },
-        {
-          title: "更多专业格式导出",
-          desc: ".wav 无损、.m4b 有声书分章，以及带章节标记的成品包"
         }
       ]
     }

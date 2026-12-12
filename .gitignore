@@ -63,7 +63,10 @@ data/subtitles/*
 data/archives/*
 data/tmp/*
 data/logs/*
+data/videos/*
 data/history.json
+# V2.3：AI 服务商 API Key 仅存本机，绝不入库
+data/ai_settings.json
 
 # 目录本身保留
 !data/previews/.gitkeep
@@ -72,6 +75,7 @@ data/history.json
 !data/archives/.gitkeep
 !data/tmp/.gitkeep
 !data/logs/.gitkeep
+!data/videos/.gitkeep
 
 # 服务运行日志
 run.log

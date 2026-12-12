@@ -43,7 +43,7 @@ BIN_DIR = ROOT / "bin"
 ASSETS_DIR = ROOT / "assets"
 
 APP_NAME = "中文语音工坊"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 PLATFORM_ID = (
     "windows"
@@ -300,7 +300,8 @@ Windows 可能弹出「Windows 已保护你的电脑」提示，
 · 想换位置：启动前设置环境变量 DOC2AUDIO_DATA_DIR 指向任意目录
 
 data 目录里的内容：
-  outputs/    生成的 MP3
+  outputs/    生成的音频（MP3 / WAV / M4A / M4B）
+  videos/     PPT 讲解视频（MP4）
   subtitles/  SRT / LRC / VTT 字幕
   archives/   分章与批量任务打出的 ZIP
   previews/   播音员试听缓存

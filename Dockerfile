@@ -1,9 +1,9 @@
 # =============================================================================
 # 中文语音工坊 · Doc2Audio —— Docker 镜像（局域网 / 团队共享部署）
 # -----------------------------------------------------------------------------
-# 构建：docker build -t doc2audio-zh-studio:2.2.0 .
+# 构建：docker build -t doc2audio-zh-studio:2.3.0 .
 # 运行：docker run -d -p 8000:8000 -v "$PWD/data:/app/data" --name doc2audio \
-#         doc2audio-zh-studio:2.2.0
+#         doc2audio-zh-studio:2.3.0
 #
 # 说明：
 # - 容器内设置 DOC2AUDIO_DOCKER=1，后端据此禁用「打开本地资源管理器」并让

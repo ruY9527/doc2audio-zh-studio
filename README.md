@@ -4,7 +4,7 @@
 [![CI](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/ruY9527/doc2audio-zh-studio/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![edge-tts](https://img.shields.io/badge/TTS-edge--tts-2563EB)](https://github.com/rany2/edge-tts)
-[![Version](https://img.shields.io/badge/version-2.2.0-2563EB)](https://github.com/ruY9527/doc2audio-zh-studio/releases)
+[![Version](https://img.shields.io/badge/version-2.3.0-2563EB)](https://github.com/ruY9527/doc2audio-zh-studio/releases)
 [![Platform](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-桌面版%20%2F%20容器-0078D4?logo=linux&logoColor=white)](#二桌面版windows--macos--linux)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#许可证)
 [![Tests](https://img.shields.io/badge/tests-370%20passed-brightgreen)](tests/)
@@ -113,13 +113,13 @@ python app.py
 
 | 文件 | 适合谁 | 说明 |
 | :--- | :--- | :--- |
-| `Doc2AudioStudio_v2.2.0_Setup.exe` | Windows 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
-| `Doc2AudioStudio_v2.2.0_Win64_Portable.zip` | Windows 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
-| `Doc2AudioStudio_v2.2.0_macOS_arm64.dmg` | Mac（Apple Silicon） | 打开后把「中文语音工坊」拖进 Applications；首次打开若被拦下，到「系统设置 → 隐私与安全性」点「仍要打开」 |
-| `Doc2AudioStudio_v2.2.0_Linux_x86_64.tar.gz` | Linux 桌面 | 解压后运行 `Doc2AudioStudio/中文语音工坊`；缺少 WebKitGTK 时自动改用系统浏览器 |
+| `Doc2AudioStudio_v2.3.0_Setup.exe` | Windows 大多数人 | 安装向导，自动创建桌面与开始菜单快捷方式，可在「应用和功能」里正常卸载 |
+| `Doc2AudioStudio_v2.3.0_Win64_Portable.zip` | Windows 想免安装 / 放 U 盘 | 解压后双击文件夹内的 `中文语音工坊.exe`，整个文件夹可整体拷走 |
+| `Doc2AudioStudio_v2.3.0_macOS_arm64.dmg` | Mac（Apple Silicon） | 打开后把「中文语音工坊」拖进 Applications；首次打开若被拦下，到「系统设置 → 隐私与安全性」点「仍要打开」 |
+| `Doc2AudioStudio_v2.3.0_Linux_x86_64.tar.gz` | Linux 桌面 | 解压后运行 `Doc2AudioStudio/中文语音工坊`；缺少 WebKitGTK 时自动改用系统浏览器 |
 | `SHA256SUMS.txt` | 想校验完整性 | `sha256sum -c SHA256SUMS.txt` |
 
-> Release 附件名是 ASCII。GitHub 会把附件名里的中文整段丢掉（`中文语音工坊_v2.2.0_Setup.exe` 会变成 `_v2.2.0_Setup.exe`），所以发布前统一改名。本地 `dist/` 里仍是中文名，下载后也可以随意改名，程序不依赖文件名。
+> Release 附件名是 ASCII。GitHub 会把附件名里的中文整段丢掉（`中文语音工坊_v2.3.0_Setup.exe` 会变成 `_v2.3.0_Setup.exe`），所以发布前统一改名。本地 `dist/` 里仍是中文名，下载后也可以随意改名，程序不依赖文件名。
 
 首次运行 Windows 可能弹「Windows 已保护你的电脑」，点 **更多信息 → 仍要运行**（未做商业代码签名）。
 
@@ -130,12 +130,12 @@ python app.py
 | 形态 | 路径 | 用法 |
 | :--- | :--- | :--- |
 | 目录版 | `dist/Doc2AudioStudio/` | 双击里面的 `中文语音工坊.exe`。整个文件夹可以整体拷走 |
-| 绿色便携版 | `dist/中文语音工坊_v2.2.0_Win64绿色便携版.zip` | 解压到任意目录，双击 `中文语音工坊.exe` |
-| 安装包 | `dist/中文语音工坊_v2.2.0_Setup.exe` | 需本机装有 Inno Setup 6 才能编出来；安装后出现在开始菜单 |
+| 绿色便携版 | `dist/中文语音工坊_v2.3.0_Win64绿色便携版.zip` | 解压到任意目录，双击 `中文语音工坊.exe` |
+| 安装包 | `dist/中文语音工坊_v2.3.0_Setup.exe` | 需本机装有 Inno Setup 6 才能编出来；安装后出现在开始菜单 |
 | macOS 应用包 | `dist/中文语音工坊.app` | 在 macOS 上构建产出，可直接双击或拖进 Applications |
-| macOS 磁盘映像 | `dist/Doc2AudioStudio_v2.2.0_macOS_arm64.dmg` | 需 macOS 的 `hdiutil`，内含 Applications 拖拽替身 |
+| macOS 磁盘映像 | `dist/Doc2AudioStudio_v2.3.0_macOS_arm64.dmg` | 需 macOS 的 `hdiutil`，内含 Applications 拖拽替身 |
 | Linux 目录版 | `dist/Doc2AudioStudio/中文语音工坊` | 需 `chmod +x`（构建脚本已赋 755） |
-| Linux 压缩包 | `dist/Doc2AudioStudio_v2.2.0_Linux_x86_64.tar.gz` | 解压即用；装了 `appimagetool` 时还会多一个 `.AppImage` |
+| Linux 压缩包 | `dist/Doc2AudioStudio_v2.3.0_Linux_x86_64.tar.gz` | 解压即用；装了 `appimagetool` 时还会多一个 `.AppImage` |
 
 > 桌面版不需要安装 Python、不需要装 ffmpeg。ffmpeg 已被打进 `_internal/bin/ffmpeg`（Windows 为 `ffmpeg.exe`）。
 
@@ -152,15 +152,15 @@ python scripts/build_desktop.py
 # Windows
 dist/Doc2AudioStudio/中文语音工坊.exe            # 主程序
 dist/Doc2AudioStudio/_internal/                 # 运行时（frontend / assets / bin / certifi …）
-dist/中文语音工坊_v2.2.0_Win64绿色便携版.zip     # 约 142 MB
+dist/中文语音工坊_v2.3.0_Win64绿色便携版.zip     # 约 142 MB
 
 # macOS
 dist/中文语音工坊.app                            # 图标取自 assets/app.icns
-dist/Doc2AudioStudio_v2.2.0_macOS_arm64.dmg
+dist/Doc2AudioStudio_v2.3.0_macOS_arm64.dmg
 
 # Linux
 dist/Doc2AudioStudio/中文语音工坊
-dist/Doc2AudioStudio_v2.2.0_Linux_x86_64.tar.gz
+dist/Doc2AudioStudio_v2.3.0_Linux_x86_64.tar.gz
 ```
 
 常用参数：
@@ -256,11 +256,11 @@ docker compose up -d --build
 不用 compose 也可以：
 
 ```bash
-docker build -t doc2audio-zh-studio:2.2.0 .
+docker build -t doc2audio-zh-studio:2.3.0 .
 docker run -d --name doc2audio -p 8000:8000 \
   -v "$PWD/data:/app/data" \
   -e DOC2AUDIO_ACCESS_TOKEN=你的口令 \
-  doc2audio-zh-studio:2.2.0
+  doc2audio-zh-studio:2.3.0
 ```
 
 容器内固定 `DOC2AUDIO_DOCKER=1`、`DOC2AUDIO_HOST=0.0.0.0`、`DOC2AUDIO_DATA_DIR=/app/data`，并带有 `HEALTHCHECK`（探测 `/api/health`）。前端会据此自动隐藏「📂 输出目录」与「📂 定位」按钮 —— 这些按钮在服务器上点了也没用，直接隐藏比点了报错更省心。
@@ -628,8 +628,8 @@ python -m pip install -r requirements-dev.txt
 `.github/workflows/release.yml` 负责三端构建与发布，全程由 GitHub 自己的 `GITHUB_TOKEN` 完成，本地不需要任何 API 凭证：
 
 ```bash
-git tag -a v2.2.0 -m "中文语音工坊 · Doc2Audio v2.2.0"
-git push origin v2.2.0
+git tag -a v2.3.0 -m "中文语音工坊 · Doc2Audio v2.3.0"
+git push origin v2.3.0
 ```
 
 推送 `v*` 形式的标签后，三端并行跑，最后统一发布：

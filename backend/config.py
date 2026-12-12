@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 APP_VERSION = VERSION
 
 
@@ -145,6 +145,10 @@ ARCHIVE_DIR = DATA_DIR / "archives"
 LOGS_DIR = DATA_DIR / "logs"
 HISTORY_FILE = DATA_DIR / "history.json"
 
+# V2.3：AI 模型配置（API Key 仅存本机）与 PPT 讲解视频输出目录
+AI_SETTINGS_FILE = DATA_DIR / "ai_settings.json"
+VIDEO_DIR = DATA_DIR / "videos"
+
 # V2.1：读音词典、本地 BGM 曲库、场景预设
 PRONUNCIATION_FILE = DATA_DIR / "pronunciation_dict.json"
 BGM_DIR = DATA_DIR / "bgm"
@@ -160,6 +164,7 @@ for _p in (
     ARCHIVE_DIR,
     LOGS_DIR,
     BGM_DIR,
+    VIDEO_DIR,
     HISTORY_FILE.parent,
 ):
     try:
@@ -217,8 +222,69 @@ EXPORT_FORMATS: Dict[str, Dict[str, str]] = {
     "mp3_320": {"ext": ".mp3", "bitrate": "320k", "label": "MP3 极高 (320k)"},
     "wav": {"ext": ".wav", "bitrate": "", "label": "WAV 无损"},
     "m4a": {"ext": ".m4a", "bitrate": "192k", "label": "M4A (AAC 192k)"},
+    # V2.3：带真实章节书签与封面流的标准有声书
+    "m4b": {"ext": ".m4b", "bitrate": "192k", "label": "M4B 章节有声书（带书签与封面）"},
 }
 DEFAULT_EXPORT_FORMAT = "mp3_128"
+
+# ----------------------------------------------------------------------------
+# V2.3：AI 智能改写
+# ----------------------------------------------------------------------------
+AI_REWRITE_MODES: Dict[str, str] = {
+    "oral_script": "书面转专业口播稿",
+    "dual_podcast": "文档转双人播客",
+    "summary_audio": "长文精华速听版",
+    "rhythm_only": "无损自动标节奏",
+}
+AI_PROVIDER_PRESETS: Dict[str, Dict[str, str]] = {
+    "deepseek": {
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+    },
+    "qwen": {
+        "name": "通义千问 (DashScope)",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-plus",
+    },
+    "siliconflow": {
+        "name": "硅基流动",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "model": "Qwen/Qwen2.5-72B-Instruct",
+    },
+    "kimi": {
+        "name": "月之暗面 (Kimi)",
+        "base_url": "https://api.moonshot.cn/v1",
+        "model": "moonshot-v1-8k",
+    },
+    "ollama": {
+        "name": "本地 Ollama（离线免费）",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen2.5:7b",
+    },
+}
+AI_DEFAULT_PROVIDER = "deepseek"
+AI_MAX_CHARS_PER_REQUEST = 4000
+AI_SUMMARY_CHARS_PER_MINUTE = 260
+AI_REQUEST_TIMEOUT_SECONDS = 120.0
+AI_DEFAULT_HOST_A = "云健"
+AI_DEFAULT_HOST_B = "晓晓"
+
+# ----------------------------------------------------------------------------
+# V2.3：PPT 讲解视频
+# ----------------------------------------------------------------------------
+VIDEO_EMPTY_SLIDE_MS = 2500
+VIDEO_SLIDE_PAUSE_MS = 1000
+VIDEO_RESOLUTIONS: Dict[str, str] = {
+    "720p": "1280x720",
+    "1080p": "1920x1080",
+}
+VIDEO_DEFAULT_RESOLUTION = "720p"
+VIDEO_TRANSITIONS = ("none", "fade")
+VIDEO_FADE_SECONDS = 0.4
+VIDEO_SUBTITLE_MODES = ("burn", "external", "none")
+VIDEO_DEFAULT_SUBTITLE_MODE = "burn"
+VIDEO_FPS = 25
 
 #: GitHub Releases 检查更新
 GITHUB_RELEASES_API = "https://api.github.com/repos/ruY9527/doc2audio-zh-studio/releases/latest"
@@ -679,6 +745,7 @@ def desktop_info() -> Dict[str, Any]:
         "resource_dir": str(RESOURCE_DIR),
         "data_dir": str(DATA_DIR),
         "output_dir": str(OUTPUT_DIR),
+        "video_dir": str(VIDEO_DIR),
         "subtitle_dir": str(SUBTITLE_DIR),
         "archive_dir": str(ARCHIVE_DIR),
         "logs_dir": str(LOGS_DIR),

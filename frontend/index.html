@@ -88,6 +88,11 @@
           智能清洗
         </button>
 
+        <button class="btn btn-soft ai-entry" id="aiRewriteBtn" type="button" title="用大模型把书面稿改成口播稿、双人播客或精华速听版">
+          <span class="ai-config-dot" id="aiConfigDot" title="未配置模型接口"></span>
+          ✨ AI 润色
+        </button>
+
         <label class="switch-group" title="开启后按标题/段落/列表自动插入停顿">
           <span class="switch">
             <input type="checkbox" id="autoPauseToggle" checked />
@@ -297,6 +302,49 @@
     </div>
 
     <div class="card action-card">
+      <div class="export-mode-switch hidden" id="videoModeSwitch">
+        <button class="mode-btn active" id="exportAudioMode" type="button">🎵 导出音频</button>
+        <button class="mode-btn" id="exportVideoMode" type="button">🎬 导出讲解视频 (.mp4)</button>
+      </div>
+
+      <div class="video-config hidden" id="videoConfig">
+        <p class="hint" id="videoCapabilityHint">正在检测幻灯片渲染能力…</p>
+        <div class="video-config-grid">
+          <label class="mini-field">分辨率
+            <select id="videoResolution">
+              <option value="720p">720p（更快）</option>
+              <option value="1080p">1080p（高清）</option>
+            </select>
+          </label>
+          <label class="mini-field">翻页转场
+            <select id="videoTransition">
+              <option value="none">硬切</option>
+              <option value="fade">柔和淡化</option>
+            </select>
+          </label>
+          <label class="mini-field">字幕
+            <select id="videoSubtitleMode">
+              <option value="burn">烧录到视频底部</option>
+              <option value="external">仅外挂 .srt</option>
+              <option value="none">无字幕</option>
+            </select>
+          </label>
+          <label class="mini-field">翻页停顿
+            <select id="videoSlidePause">
+              <option value="0">0s</option>
+              <option value="500">0.5s</option>
+              <option value="1000" selected>1.0s</option>
+              <option value="2000">2.0s</option>
+            </select>
+          </label>
+        </div>
+        <label class="check" title="按顺序上传已导出的幻灯片图片，可跳过本机 Office / LibreOffice 渲染">
+          <input type="file" id="slideImagesInput" accept=".png,.jpg,.jpeg" multiple hidden />
+          <span class="btn btn-ghost btn-sm" id="slideImagesBtn">⬆ 上传自定义幻灯片图片序列（可选）</span>
+        </label>
+        <p class="hint-inline" id="slideImagesHint">未上传时自动使用 PowerPoint / LibreOffice / 内置卡片渲染。</p>
+      </div>
+
       <div class="field">
         <div class="field-label"><span>导出文件名</span></div>
         <div class="filename-row">
@@ -313,7 +361,19 @@
           <option value="mp3_320">MP3 极高 (320k)</option>
           <option value="wav">WAV 无损 (pcm_s16le)</option>
           <option value="m4a">M4A (AAC 192k)</option>
+          <option value="m4b">M4B 章节有声书（带书签与封面）</option>
         </select>
+      </div>
+
+      <div class="m4b-options hidden" id="m4bOptions">
+        <div class="m4b-head">
+          <span id="m4bChapterHint">正在统计章节…</span>
+        </div>
+        <label class="check" title="可选：不上传则自动使用内置封面 assets/app.png">
+          <input type="file" id="m4bCoverInput" accept=".png,.jpg,.jpeg" hidden />
+          <span class="btn btn-ghost btn-sm" id="m4bCoverBtn">🖼 上传封面（默认使用内置封面）</span>
+        </label>
+        <span class="hint-inline" id="m4bCoverName">未选择封面</span>
       </div>
 
       <div class="action-buttons">
@@ -334,6 +394,7 @@
 
       <div class="player-area hidden" id="playerArea">
         <audio id="player" controls preload="metadata"></audio>
+        <video id="videoPlayer" controls preload="metadata" class="hidden" playsinline></video>
         <div class="player-actions">
           <div class="rate-tabs" id="playRateTabs">
             <button data-rate="1" class="active" type="button">1x</button>
@@ -344,6 +405,7 @@
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
             下载 MP3
           </a>
+          <a class="btn btn-ghost btn-sm hidden" id="srtDownloadBtn" href="#" download>⬇ 下载 SRT</a>
           <button class="btn btn-ghost btn-sm hidden" id="locateBtn" type="button" title="在资源管理器中定位文件">📂 定位</button>
           <div class="menu-wrap" id="subtitleMenuWrap">
             <button class="btn btn-ghost btn-sm hidden" id="subtitleMenuBtn" type="button" aria-expanded="false">
@@ -560,6 +622,106 @@
   </div>
 </div>
 
-<script src="/app.js"></script>
+<!-- V2.3：AI 智能改写工作台 -->
+<div class="modal-mask hidden" id="aiMask"></div>
+<div class="modal modal-xwide hidden" id="aiModal" role="dialog" aria-modal="true" aria-labelledby="aiTitle">
+  <div class="modal-head">
+    <h2 id="aiTitle">✨ AI 智能改写工作台</h2>
+    <button class="icon-btn" id="closeAi" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body ai-body">
+    <div class="collapse ai-settings">
+      <button class="collapse-head" id="aiSettingsToggle" type="button" aria-expanded="false">
+        <span>⚙ 模型接口设置 <small id="aiSettingsSummary">未配置</small></span>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="chev"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <div class="collapse-body hidden" id="aiSettingsBody">
+        <div class="ai-settings-grid">
+          <label class="mini-field">服务商预设
+            <select id="aiProviderSelect"></select>
+          </label>
+          <label class="mini-field">接口地址
+            <input type="text" id="aiBaseUrlInput" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <label class="mini-field">模型
+            <input type="text" id="aiModelInput" placeholder="deepseek-chat" />
+          </label>
+          <label class="mini-field">API Key
+            <input type="password" id="aiApiKeyInput" placeholder="留空或掩码表示不修改" autocomplete="off" />
+          </label>
+        </div>
+        <div class="ai-settings-actions">
+          <button class="btn btn-primary btn-sm" id="aiSaveBtn" type="button">保存设置</button>
+          <button class="btn btn-ghost btn-sm" id="aiTestBtn" type="button">🔌 测试连通性</button>
+          <span class="hint-inline" id="aiTestResult"></span>
+        </div>
+        <p class="hint">API Key 只保存在本机，不会随工程文件导出；支持 DeepSeek / 通义千问 / 硅基流动 / Kimi / 本地 Ollama 及任意 OpenAI 兼容接口。</p>
+      </div>
+    </div>
+
+    <div class="ai-modes" id="aiModeCards">
+      <button class="ai-mode-card active" data-ai-mode="oral_script" type="button">
+        <b>🗣 书面转口播</b><span>长句拆解、数字口语化、自动标停顿与强调</span>
+      </button>
+      <button class="ai-mode-card" data-ai-mode="dual_podcast" type="button">
+        <b>🎙 双人播客</b><span>两位播音员一问一答，直接合成对话稿</span>
+      </button>
+      <button class="ai-mode-card" data-ai-mode="summary_audio" type="button">
+        <b>⏱ 精华速听</b><span>1 / 3 / 5 分钟浓缩核心结论</span>
+      </button>
+      <button class="ai-mode-card" data-ai-mode="rhythm_only" type="button">
+        <b>🎯 无损标节奏</b><span>原文一字不改，只插入停顿与语气标签</span>
+      </button>
+    </div>
+
+    <div class="ai-mode-options hidden" id="aiPodcastOptions">
+      <label class="mini-field">主持人 A
+        <select id="aiHostA"></select>
+      </label>
+      <label class="mini-field">主持人 B
+        <select id="aiHostB"></select>
+      </label>
+    </div>
+    <div class="ai-mode-options hidden" id="aiSummaryOptions">
+      <label class="mini-field">目标时长
+        <select id="aiMinutes">
+          <option value="1">1 分钟</option>
+          <option value="3" selected>3 分钟</option>
+          <option value="5">5 分钟</option>
+        </select>
+      </label>
+      <span class="hint-inline" id="aiBudgetHint">约 780 字</span>
+    </div>
+
+    <div class="ai-diff-head">
+      <div>
+        <b>原文</b><span class="hint-inline" id="aiOriginalCount">0 字</span>
+      </div>
+      <div>
+        <b>改写稿</b><span class="hint-inline" id="aiStatus">等待生成</span>
+      </div>
+    </div>
+    <div class="ai-diff">
+      <pre class="ai-pane" id="aiOriginal"></pre>
+      <pre class="ai-pane ai-result" id="aiResult"></pre>
+    </div>
+    <div class="ai-diff hidden" id="aiDiffView">
+      <pre class="ai-pane" id="aiDiffOriginal"></pre>
+      <pre class="ai-pane ai-result" id="aiDiffResult"></pre>
+    </div>
+    <p class="hint hidden" id="aiFidelityHint"></p>
+  </div>
+  <div class="modal-foot">
+    <button class="btn btn-ghost" id="aiCancelBtn" type="button">取消</button>
+    <button class="btn btn-ghost" id="aiPreviewBtn" type="button" disabled>▶ 试听改写前 100 字</button>
+    <button class="btn btn-ghost" id="aiRegenBtn" type="button" disabled>🔄 重新生成</button>
+    <button class="btn btn-primary" id="aiStartBtn" type="button">开始改写</button>
+    <button class="btn btn-primary hidden" id="aiApplyBtn" type="button">✅ 应用到编辑区</button>
+  </div>
+</div>
+
+<script src="app.js"></script>
 </body>
 </html>

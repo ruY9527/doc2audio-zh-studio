@@ -10,8 +10,10 @@ V1.0 完全一致，仍返回 ``(audio, stats)``。
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import uuid
 import wave
 import warnings
 from pathlib import Path
@@ -273,12 +275,14 @@ def build_track(
     audio_paths: Dict[int, Any],
     *,
     collect_timing: bool = False,
+    collect_chapters: bool = False,
 ) -> Tuple[Any, dict]:
     """按编排序列拼接语音与静音。
 
     ``collect_timing=True`` 时，``stats["events"]`` 会带上最终时间轴上的
     句子级事件（``start_ms`` / ``end_ms`` / ``text``），供字幕模块使用；
-    否则与 V1.0 行为完全一致。
+    ``collect_chapters=True`` 时额外统计 ``stats["chapters"]``（一级标题的
+    起止毫秒），供 M4B 章节书签使用。默认与 V1.0 行为完全一致。
     """
     AudioSegment = _audio_segment_cls()
     combined = None
@@ -288,6 +292,25 @@ def build_track(
     cursor_ms = 0
     timeline: List[Dict[str, Any]] = []
     seg_cursor: Dict[int, Tuple[int, int]] = {}
+    chapters: List[Dict[str, Any]] = []
+    chapter_cursor: Optional[Dict[str, Any]] = None
+
+    def open_chapter(mark: Segment, start_ms: int) -> None:
+        nonlocal chapter_cursor
+        chapter_cursor = {
+            "chapter_index": int(getattr(mark, "chapter_index", 0) or 0),
+            "title": str(getattr(mark, "chapter_title", "") or ""),
+            "start_ms": start_ms,
+            "end_ms": start_ms,
+        }
+
+    def close_chapter(end_ms: int) -> None:
+        nonlocal chapter_cursor
+        if chapter_cursor is None:
+            return
+        chapter_cursor["end_ms"] = max(chapter_cursor["start_ms"], end_ms)
+        chapters.append(chapter_cursor)
+        chapter_cursor = None
 
     for idx, seg in enumerate(segments):
         seg_start_cursor = cursor_ms
@@ -332,6 +355,16 @@ def build_track(
         cursor_ms += actual_ms
         if seg.type == "speech":
             seg_cursor[idx] = (seg_start_cursor, cursor_ms)
+            if collect_chapters and actual_ms > 0:
+                key = (int(getattr(seg, "chapter_index", 0) or 0), str(getattr(seg, "chapter_title", "") or ""))
+                if chapter_cursor is None:
+                    open_chapter(seg, seg_start_cursor)
+                elif key != (chapter_cursor["chapter_index"], chapter_cursor["title"]):
+                    close_chapter(seg_start_cursor)
+                    open_chapter(seg, seg_start_cursor)
+
+    if collect_chapters:
+        close_chapter(cursor_ms)
 
     if combined is None:
         combined = AudioSegment.silent(duration=0, frame_rate=24000)
@@ -364,6 +397,8 @@ def build_track(
 
     if collect_timing:
         stats["events"] = timeline
+    if collect_chapters:
+        stats["chapters"] = chapters
     return combined, stats
 
 
@@ -481,8 +516,9 @@ def export_audio(
     dest: Path,
     export_format: str = config.DEFAULT_EXPORT_FORMAT,
     bitrate: str = "128k",
+    **export_kwargs: Any,
 ) -> Path:
-    """统一出口：MP3(128/192/320k)、WAV 无损、M4A(AAC 192k)。"""
+    """统一出口：MP3(128/192/320k)、WAV 无损、M4A(AAC 192k)、M4B 有声书。"""
     fmt = config.normalize_export_format(export_format)
     info = config.EXPORT_FORMATS[fmt]
     dest = Path(dest)
@@ -491,7 +527,160 @@ def export_audio(
         return export_mp3(audio, wanted, bitrate=info["bitrate"])
     if fmt == "wav":
         return export_wav(audio, wanted)
+    if fmt == "m4b":
+        return export_m4b(
+            audio,
+            wanted,
+            chapters=export_kwargs.get("chapters"),
+            cover_path=export_kwargs.get("cover_path"),
+            title=export_kwargs.get("title", ""),
+            artist=export_kwargs.get("artist", "中文语音工坊"),
+            intro_ms=export_kwargs.get("intro_ms", 0),
+            bitrate=info["bitrate"],
+        )
     return export_m4a(audio, wanted, bitrate=info["bitrate"])
+
+
+# ---------------------------------------------------------------------------
+# V2.3：标准有声书 M4B（FFMETADATA1 章节书签 + 封面流）
+# ---------------------------------------------------------------------------
+def escape_ffmetadata(value: Any) -> str:
+    """按 FFmpeg ffmetadata 规范转义特殊字符。"""
+    return (
+        str(value or "")
+        .replace("\r", "")
+        .replace("\\", "\\\\")
+        .replace("=", "\\=")
+        .replace(";", "\\;")
+        .replace("#", "\\#")
+        .replace("\n", "\\n")
+    )
+
+
+def write_ffmetadata(
+    path: Path,
+    *,
+    title: str,
+    artist: str = "中文语音工坊",
+    chapters: Optional[Sequence[Dict[str, Any]]] = None,
+    intro_ms: int = 0,
+    total_ms: int = 0,
+) -> Path:
+    """生成规范转义的 ``FFMETADATA1`` 文件。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [";FFMETADATA1", f"title={escape_ffmetadata(title)}", f"artist={escape_ffmetadata(artist)}", ""]
+    raw = [dict(c) for c in (chapters or [])]
+    if not raw:
+        raw = [{"start_ms": 0, "end_ms": max(1, int(total_ms)), "title": title or "全文"}]
+    offset = max(0, int(intro_ms))
+    previous_end = 0
+    for index, chapter in enumerate(raw):
+        start = max(0, int(chapter.get("start_ms") or 0))
+        end = max(start + 1, int(chapter.get("end_ms") or 0))
+        if offset:
+            # 前奏并入第一章，其余章节整体后移，章节点仍落在标题朗读处
+            if index == 0:
+                start = 0
+                end += offset
+            else:
+                start += offset
+                end += offset
+        start = max(start, previous_end)
+        end = max(end, start + 1)
+        previous_end = end
+        lines.extend(
+            [
+                "[CHAPTER]",
+                "TIMEBASE=1/1000",
+                f"START={start}",
+                f"END={end}",
+                f"title={escape_ffmetadata(chapter.get('title') or f'第 {index + 1} 章')}",
+                "",
+            ]
+        )
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def export_m4b(
+    audio,
+    dest: Path,
+    *,
+    chapters: Optional[Sequence[Dict[str, Any]]] = None,
+    cover_path: Optional[Path] = None,
+    title: str = "",
+    artist: str = "中文语音工坊",
+    intro_ms: int = 0,
+    bitrate: str = "192k",
+) -> Path:
+    """把整条音轨封装为带章节书签与封面流的标准 ``.m4b``。"""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = config.TMP_DIR / f"m4b_{uuid.uuid4().hex[:10]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        wav_path = work_dir / "narration.wav"
+        meta_path = work_dir / "ffmeta.txt"
+        export_wav(audio, wav_path)
+        write_ffmetadata(
+            meta_path,
+            title=title or dest.stem,
+            artist=artist,
+            chapters=chapters,
+            intro_ms=intro_ms,
+            total_ms=duration_ms(audio),
+        )
+        cover = Path(cover_path) if cover_path else (config.ASSETS_DIR / "app.png")
+        has_cover = cover.exists() and cover.stat().st_size > 0
+        cmd = [
+            ensure_ffmpeg(),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            "narration.wav",
+            "-i",
+            "ffmeta.txt",
+        ]
+        if has_cover:
+            cmd.extend(["-i", "cover.bin"])
+            shutil.copyfile(cover, work_dir / "cover.bin")
+        cmd.extend(
+            [
+                "-map",
+                "0:a:0",
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                str(bitrate),
+            ]
+        )
+        if has_cover:
+            cmd.extend(
+                [
+                    "-map",
+                    "2:v:0",
+                    "-c:v",
+                    "png",
+                    "-disposition:v:0",
+                    "attached_pic",
+                ]
+            )
+        cmd.extend(["-f", "mp4", str(dest.resolve())])
+        proc = run_hidden(cmd, cwd=work_dir, capture_output=True, check=False)
+        if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
+            detail = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise AudioDecodeError(f"M4B 封装失败：{detail[-600:] or '未知错误'}")
+        return dest
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def mix_with_bgm(

@@ -163,6 +163,16 @@
     previewVoiceId: null,
     lastFileBase: '',
     pptxMode: 'smart',
+    // V2.3
+    aiMode: 'oral_script',
+    aiSettings: null,
+    aiResult: '',
+    aiBusy: false,
+    videoMode: 'audio',
+    pptxSessionId: '',
+    slideImageFiles: [],
+    coverDataUrl: '',
+    // V2.3
     finePause: { heading: 1.0, paragraph: 0.5, list: 0.35 },
     fineDirty: false,
     subtitleLines: [],
@@ -197,6 +207,7 @@
 
   const EXPORT_EXT = {
     mp3_128: '.mp3', mp3_192: '.mp3', mp3_320: '.mp3', wav: '.wav', m4a: '.m4a',
+    m4b: '.m4b',
   };
   const DRAFT_KEY = 'doc2audio_autosave_v21';
 
@@ -656,6 +667,15 @@
         `${data.structure?.heading_count || 0} 标题 · ${data.structure?.paragraph_count || 0} 段`;
       $('#importHint').textContent = '已解析完成，可继续编辑正文或在任意位置插入停顿标记。';
       updateStats();
+      if (isPptx) {
+        try {
+          await stagePptxForVideo(file);
+        } catch (err) {
+          $('#videoCapabilityHint').textContent = 'PPT 视频会话初始化失败：' + (err.message || '未知错误');
+        }
+      } else {
+        resetVideoSession();
+      }
       toast('文档解析完成');
     } catch (err) {
       toast(err.message || '文件解析失败', true);
@@ -668,6 +688,7 @@
   $('#clearFile').addEventListener('click', () => {
     $('#fileChip').classList.add('hidden');
     $('#pptxModeRow').classList.add('hidden');
+    resetVideoSession();
     dropzone.classList.remove('hidden');
     $('#importHint').textContent = '不传文件也可以：直接在下方输入或粘贴中文内容。';
   });
@@ -1038,8 +1059,9 @@
     generateBtn.disabled = busy;
     $('#progressArea').classList.toggle('hidden', !busy && !state.currentResult);
     if (!busy) {
+      const label = state.videoMode === 'video' ? '开始合成讲解视频' : '开始生成音频';
       generateBtn.innerHTML =
-        '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg> 开始生成 MP3 音频';
+        '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg> ' + label;
     } else {
       generateBtn.textContent = '正在生成…';
     }
@@ -1052,6 +1074,10 @@
     if (!text.trim()) {
       toast('请先输入或导入文本内容', true);
       textArea.focus();
+      return;
+    }
+    if (state.videoMode === 'video') {
+      await startVideoGenerate();
       return;
     }
 
@@ -1072,6 +1098,7 @@
       mp3_bitrate: '128k',
       loudnorm: $('#bgmLoudnormToggle').checked,
       bgm: collectBgmConfig(),
+      cover_data_url: $('#exportFormatSelect').value === 'm4b' ? state.coverDataUrl : '',
     };
 
     setBusy(true);
@@ -1160,6 +1187,10 @@
   /* ---------------- 完成：播放器 + 字幕 + 分章 ---------------- */
   function onComplete(result) {
     state.currentResult = result;
+    if (result.media_type === 'video') {
+      onVideoComplete(result);
+      return;
+    }
     state.currentFilename = result.filename || result.audio_filename || 'audio.mp3';
     state.currentAudio = result.audio_url || `/api/audio/${result.audio_filename}`;
 
@@ -1728,6 +1759,8 @@
     state.history.forEach((rec) => {
       const item = document.createElement('div');
       item.className = 'history-item';
+      const isVideoHistory = rec.media_type === 'video';
+      const historyFileName = isVideoHistory ? (rec.video_filename || rec.filename) : (rec.audio_filename || rec.filename);
       const genderClass = rec.gender_label === '男声' ? 'male' : '';
       const subLinks = rec.subtitles
         ? Object.keys(rec.subtitles)
@@ -1746,7 +1779,9 @@
       const voicePart = rec.voice_count > 1
         ? `多角色 ${rec.voice_count} 位`
         : `${escapeHtml(rec.voice_name || '')} · ${escapeHtml(rec.gender_label || '')}`;
-      const audioUrl = `/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1`;
+      const audioUrl = isVideoHistory
+        ? `/api/video/${encodeURIComponent(historyFileName)}?download=1`
+        : `/api/audio/${encodeURIComponent(historyFileName)}?download=1`;
       item.innerHTML = `
         <div class="history-top">
           <div>
@@ -1759,15 +1794,15 @@
           </div>
         </div>
         <div class="history-actions">
-          <button class="btn btn-chip" data-action="play" type="button">试听</button>
-          <a class="btn btn-chip" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(rec.filename || '')}">下载</a>
+          <button class="btn btn-chip" data-action="play" type="button">${isVideoHistory ? '观看' : '试听'}</button>
+          <a class="btn btn-chip" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(historyFileName || '')}">下载</a>
           <button class="btn btn-chip${Desktop.canOpenFolder ? '' : ' hidden'}" data-action="locate" type="button" title="在文件管理器中定位">📂 定位</button>
           ${subLinks}${zipLink}
           <button class="btn btn-chip" data-action="load" type="button">载入原文</button>
           <button class="btn btn-chip danger-text" data-action="delete" type="button">删除</button>
         </div>`;
       item.querySelector('[data-action="play"]').addEventListener('click', () => playHistory(rec));
-      item.querySelector('[data-action="locate"]').addEventListener('click', () => Desktop.revealFile('audio', rec.audio_filename));
+      item.querySelector('[data-action="locate"]').addEventListener('click', () => Desktop.revealFile(isVideoHistory ? 'video' : 'audio', historyFileName));
       item.querySelector('[data-action="load"]').addEventListener('click', () => loadHistoryText(rec));
       item.querySelector('[data-action="delete"]').addEventListener('click', () => deleteHistory(rec));
       list.appendChild(item);
@@ -1775,7 +1810,14 @@
   }
 
   function playHistory(rec) {
+    if (rec.media_type === 'video') {
+      onVideoComplete(rec);
+      closeDrawer();
+      return;
+    }
     const player = $('#player');
+    $('#videoPlayer').classList.add('hidden');
+    $('#player').classList.remove('hidden');
     $('#playerArea').classList.remove('hidden');
     $('#playerMeta').textContent =
       `${rec.filename} · ${rec.voice_name}（${rec.gender_label}）· ${rec.char_count} 字 · 时长 ${rec.duration_label}`;
@@ -1942,6 +1984,7 @@
   function updateExportExt() {
     const fmt = $('#exportFormatSelect').value;
     $('#filenameExt').textContent = EXPORT_EXT[fmt] || '.mp3';
+    updateM4bOptions();
   }
   $('#exportFormatSelect').addEventListener('change', updateExportExt);
 
@@ -2338,7 +2381,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '2.2.0',
+      app_version: '2.3.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -2436,6 +2479,416 @@
   });
 
   /* ---------------- 初始化 ---------------- */
+  /* ============================================================
+     V2.3：AI 智能改写 / PPT 讲解视频 / M4B 有声书
+     ============================================================ */
+  let aiAbortController = null;
+
+  function openAiWorkbench() {
+    if (aiAbortController) aiAbortController.abort();
+    const modal = $('#aiModal');
+    $('#aiMask').classList.remove('hidden');
+    modal.classList.remove('hidden');
+    const source = (textArea.value || '').trim();
+    $('#aiOriginal').textContent = source || '（编辑区当前为空，可先输入或导入文档）';
+    $('#aiOriginalCount').textContent = `${source.replace(/\s/g, '').length} 字`;
+    $('#aiResult').textContent = '';
+    state.aiResult = '';
+    $('#aiDiffView').classList.add('hidden');
+    $('#aiFidelityHint').classList.add('hidden');
+    $('#aiStartBtn').classList.remove('hidden');
+    $('#aiApplyBtn').classList.add('hidden');
+    $('#aiRegenBtn').disabled = true;
+    $('#aiPreviewBtn').disabled = true;
+    $('#aiStatus').textContent = '等待生成';
+    buildAiVoiceSelects();
+    setAiMode(state.aiMode);
+    loadAiSettings();
+  }
+
+  function closeAiWorkbench() {
+    if (aiAbortController) aiAbortController.abort();
+    aiAbortController = null;
+    state.aiBusy = false;
+    $('#aiMask').classList.add('hidden');
+    $('#aiModal').classList.add('hidden');
+  }
+
+  function buildAiVoiceSelects() {
+    const options = (state.voices || []).map((v) =>
+      `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)} · ${escapeHtml(v.gender_label || '')}</option>`
+    ).join('');
+    ['#aiHostA', '#aiHostB'].forEach((sel) => {
+      const el = $(sel);
+      if (el && !el.dataset.ready) {
+        el.innerHTML = options || '<option value="云健">云健</option><option value="晓晓">晓晓</option>';
+        el.dataset.ready = '1';
+      }
+    });
+    if ($('#aiHostA')) $('#aiHostA').value = '云健';
+    if ($('#aiHostB')) $('#aiHostB').value = '晓晓';
+  }
+
+  async function loadAiSettings() {
+    try {
+      const data = await api('/api/ai/settings');
+      state.aiSettings = data;
+      $('#aiProviderSelect').innerHTML = (data.presets || [])
+        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
+        .join('');
+      $('#aiProviderSelect').value = data.provider || 'deepseek';
+      $('#aiBaseUrlInput').value = data.base_url || '';
+      $('#aiModelInput').value = data.model || '';
+      $('#aiApiKeyInput').value = data.api_key_masked || '';
+      $('#aiSettingsSummary').textContent = data.has_api_key ? '已保存密钥' : '未配置密钥';
+      $('#aiConfigDot').classList.toggle('configured', !!data.has_api_key);
+      $('#aiConfigDot').title = data.has_api_key ? '模型接口已配置' : '尚未配置模型接口';
+    } catch (err) {
+      $('#aiSettingsSummary').textContent = '读取失败';
+    }
+  }
+
+  async function saveAiSettings() {
+    try {
+      const data = await api('/api/ai/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: $('#aiProviderSelect').value,
+          base_url: $('#aiBaseUrlInput').value.trim(),
+          model: $('#aiModelInput').value.trim(),
+          api_key: $('#aiApiKeyInput').value.trim(),
+          temperature: 0.7,
+        }),
+      });
+      state.aiSettings = data;
+      $('#aiApiKeyInput').value = data.api_key_masked || '';
+      $('#aiSettingsSummary').textContent = data.has_api_key ? '已保存密钥' : '未配置密钥';
+      $('#aiConfigDot').classList.toggle('configured', !!data.has_api_key);
+      toast('模型接口设置已保存');
+    } catch (err) {
+      toast(err.message || '保存失败', true);
+    }
+  }
+
+  async function testAiSettings() {
+    $('#aiTestResult').textContent = '正在测试…';
+    try {
+      const data = await api('/api/ai/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      $('#aiTestResult').textContent = `连接成功 · ${data.latency_ms}ms · ${data.reply || 'OK'}`;
+    } catch (err) {
+      $('#aiTestResult').textContent = '连接失败：' + (err.message || '未知错误');
+    }
+  }
+
+  function setAiMode(mode) {
+    state.aiMode = mode;
+    document.querySelectorAll('[data-ai-mode]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.aiMode === mode);
+    });
+    $('#aiPodcastOptions').classList.toggle('hidden', mode !== 'dual_podcast');
+    $('#aiSummaryOptions').classList.toggle('hidden', mode !== 'summary_audio');
+    updateAiBudget();
+  }
+
+  function updateAiBudget() {
+    const minutes = Number($('#aiMinutes').value || 3);
+    $('#aiBudgetHint').textContent = `约 ${minutes * 260} 字`;
+  }
+
+  function aiPayload() {
+    const options = {};
+    if (state.aiMode === 'dual_podcast') {
+      options.host_a = $('#aiHostA').value || '云健';
+      options.host_b = $('#aiHostB').value || '晓晓';
+    }
+    if (state.aiMode === 'summary_audio') {
+      options.target_minutes = Number($('#aiMinutes').value || 3);
+    }
+    return { text: textArea.value || '', mode: state.aiMode, options, stream: true };
+  }
+
+  function highlightAiTags(text) {
+    const safe = escapeHtml(text || '');
+    return safe.replace(
+      /(\[(?:停顿|pause|break|silence)[^\]]*\]|\[(?:声音|语气|语速|音量|音高)[^\]]*\]|\[\/?(?:强调|轻柔)\]|\[恢复默认\]|<\s*(?:break|pause)\b[^<>]*\/?\s*>)/gi,
+      (tag) => {
+        let cls = 'ai-tag-tone';
+        if (/停顿|pause|break|silence/i.test(tag)) cls = 'ai-tag-pause';
+        else if (/声音|voice/i.test(tag)) cls = 'ai-tag-voice';
+        else if (/强调|轻柔/i.test(tag)) cls = 'ai-tag-emphasis';
+        return `<span class="${cls}">${tag}</span>`;
+      }
+    );
+  }
+
+  function renderAiResult(text) {
+    $('#aiResult').innerHTML = highlightAiTags(text) || '<span class="hint-inline">生成中…</span>';
+    const pane = $('#aiResult');
+    pane.scrollTop = pane.scrollHeight;
+  }
+
+  async function startAiRewrite() {
+    if (state.aiBusy) return;
+    if (!(textArea.value || '').trim()) {
+      toast('编辑区为空，请先输入或导入文档', true);
+      return;
+    }
+    state.aiBusy = true;
+    aiAbortController = new AbortController();
+    $('#aiStartBtn').disabled = true;
+    $('#aiRegenBtn').disabled = true;
+    $('#aiPreviewBtn').disabled = true;
+    $('#aiApplyBtn').classList.add('hidden');
+    $('#aiDiffView').classList.add('hidden');
+    $('#aiResult').classList.remove('hidden');
+    $('#aiStatus').textContent = '正在连接模型…';
+    state.aiResult = '';
+    renderAiResult('');
+
+    try {
+      const response = await fetch('/api/ai/rewrite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(aiPayload()),
+        signal: aiAbortController.signal,
+      });
+      if (!response.ok) {
+        const detail = await response.text();
+        let message = detail;
+        try { message = JSON.parse(detail).detail || detail; } catch (e) { /* 保留原文 */ }
+        throw new Error(message);
+      }
+      if (!response.body) throw new Error('当前浏览器不支持流式读取');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let done = false;
+      while (!done && !aiAbortController.signal.aborted) {
+        const chunk = await reader.read();
+        done = chunk.done;
+        if (done) break;
+        buffer = (buffer + decoder.decode(chunk.value, { stream: true })).replace(/\r/g, '');
+        let cut = buffer.indexOf('\n\n');
+        while (cut >= 0) {
+          const frame = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          cut = buffer.indexOf('\n\n');
+          for (const line of frame.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            let event = null;
+            try { event = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+            if (!event) continue;
+            if (event.event === 'delta') {
+              state.aiResult += event.text || '';
+              renderAiResult(state.aiResult);
+              $('#aiStatus').textContent = '流式生成中…';
+            } else if (event.event === 'done') {
+              state.aiResult = event.text || state.aiResult;
+              renderAiResult(state.aiResult);
+              $('#aiDiffOriginal').innerHTML = highlightAiTags(event.original || textArea.value || '');
+              $('#aiDiffResult').innerHTML = highlightAiTags(state.aiResult);
+              $('#aiDiffView').classList.remove('hidden');
+              $('#aiResult').classList.add('hidden');
+              if (event.fidelity_ok === false) {
+                $('#aiFidelityHint').textContent = '⚠ 本次输出未能通过原文保真校验，请检查是否有文字被模型改写。';
+                $('#aiFidelityHint').classList.remove('hidden');
+              } else if (event.fidelity_ok === true) {
+                $('#aiFidelityHint').textContent = '✅ 原文保真校验通过：仅插入了控制标签，有效文字一字未改。';
+                $('#aiFidelityHint').classList.remove('hidden');
+              }
+              $('#aiStatus').textContent = `完成 · 分 ${event.chunks || 1} 段 · ${event.elapsed_ms || 0}ms`;
+              $('#aiApplyBtn').classList.remove('hidden');
+              $('#aiPreviewBtn').disabled = false;
+            } else if (event.event === 'error') {
+              throw new Error(event.detail || '改写失败');
+            }
+          }
+        }
+      }
+      toast('AI 改写完成');
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        $('#aiStatus').textContent = '失败：' + (err.message || '未知错误');
+        toast(err.message || '改写失败', true);
+      }
+    } finally {
+      state.aiBusy = false;
+      $('#aiStartBtn').disabled = false;
+      $('#aiRegenBtn').disabled = !state.aiResult;
+    }
+  }
+
+  async function previewAiResult() {
+    const first = (state.aiResult || '').slice(0, 100);
+    if (!first.trim()) return;
+    const full = state.aiResult;
+    const start = 0;
+    const form = new FormData();
+    form.append('full_text', full);
+    form.append('selection_start', String(start));
+    form.append('selection_end', String(Math.min(full.length, 100)));
+    form.append('voice_id', state.selectedVoice);
+    form.append('rate', String(state.rate));
+    try {
+      const res = await fetch('/api/preview-selection', { method: 'POST', body: form });
+      if (!res.ok) throw new Error((await res.json()).detail || '试听失败');
+      const blob = await res.blob();
+      playBlob(blob);
+    } catch (err) {
+      toast(err.message || '试听失败', true);
+    }
+  }
+
+  function applyAiResult() {
+    if (!state.aiResult) return;
+    textArea.value = state.aiResult;
+    updateStats();
+    updateM4bOptions();
+    saveDraft();
+    closeAiWorkbench();
+    toast('改写稿已应用到编辑区');
+  }
+
+  /* ---------------- V2.3：PPT 视频联动 ---------------- */
+  function resetVideoSession() {
+    state.pptxSessionId = '';
+    state.pptxFile = null;
+    state.slideImageFiles = [];
+    state.videoMode = 'audio';
+    $('#videoModeSwitch').classList.add('hidden');
+    $('#videoConfig').classList.add('hidden');
+    $('#exportAudioMode').classList.add('active');
+    $('#exportVideoMode').classList.remove('active');
+    setBusy(false);
+  }
+
+  async function stagePptxForVideo(file) {
+    state.pptxFile = file;
+    const form = new FormData();
+    form.append('file', file);
+    form.append('pptx_mode', state.pptxMode);
+    state.slideImageFiles.forEach((img) => form.append('images', img));
+    const data = await api('/api/video/upload-pptx', { method: 'POST', body: form });
+    state.pptxSessionId = data.pptx_session_id;
+    $('#videoModeSwitch').classList.remove('hidden');
+    renderVideoCapabilities(data.capabilities || {});
+    $('#fileMeta').textContent += ` · ${data.slide_count} 页幻灯片，可导出讲解视频`;
+  }
+
+  function renderVideoCapabilities(cap) {
+    const names = [];
+    if (cap.powerpoint) names.push('PowerPoint/WPS');
+    if (cap.libreoffice) names.push('LibreOffice');
+    if (cap.pillow_card) names.push('内置演示卡片');
+    if (cap.custom_images) names.push('自定义图片');
+    $('#videoCapabilityHint').textContent =
+      `可用画面渲染：${names.join(' / ') || '未知'}；当前优先 ${cap.preferred || '自动'}。未安装 Office 时仍可用内置卡片出片。`;
+  }
+
+  async function loadVideoCapabilities() {
+    try { renderVideoCapabilities(await api('/api/video/capabilities')); } catch (err) { /* 静默降级 */ }
+  }
+
+  function setVideoMode(mode) {
+    state.videoMode = mode;
+    const isVideo = mode === 'video';
+    $('#exportAudioMode').classList.toggle('active', !isVideo);
+    $('#exportVideoMode').classList.toggle('active', isVideo);
+    $('#videoConfig').classList.toggle('hidden', !isVideo);
+    $('#m4bOptions').classList.toggle('hidden', isVideo || $('#exportFormatSelect').value !== 'm4b');
+    setBusy(false);
+  }
+
+  async function startVideoGenerate() {
+    if (!state.pptxSessionId) {
+      toast('请先导入 .pptx 文件', true);
+      return;
+    }
+    const options = {
+      resolution: $('#videoResolution').value,
+      transition: $('#videoTransition').value,
+      subtitle_mode: $('#videoSubtitleMode').value,
+      slide_pause_ms: Number($('#videoSlidePause').value || 1000),
+      pptx_mode: state.pptxMode,
+    };
+    const payload = {
+      pptx_session_id: state.pptxSessionId,
+      options,
+      voice_id: state.selectedVoice,
+      rate: state.rate,
+      auto_pause: $('#autoPauseToggle').checked,
+      pause_profile: state.fineDirty ? state.finePause : null,
+      filename: ($('#filenameInput').value || '').trim(),
+      source_name: state.lastFileBase,
+      bgm: collectBgmConfig(),
+      loudnorm: $('#bgmLoudnormToggle').checked,
+    };
+    try {
+      const data = await api('/api/video/synthesize-pptx', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      state.taskId = data.task_id;
+      setBusy(true);
+      setProgress(0, '正在提交视频任务…');
+      $('#playerArea').classList.add('hidden');
+      pollTask(data.task_id);
+    } catch (err) {
+      toast(err.message || '提交视频任务失败', true);
+    }
+  }
+
+  function onVideoComplete(result) {
+    state.currentFilename = result.video_filename;
+    $('#player').classList.add('hidden');
+    const player = $('#videoPlayer');
+    player.classList.remove('hidden');
+    player.src = `${result.video_url}?t=${Date.now()}`;
+    player.load();
+    $('#playerArea').classList.remove('hidden');
+    const downloadBtn = $('#downloadBtn');
+    const url = `${result.video_url}?download=1`;
+    downloadBtn.href = url;
+    downloadBtn.setAttribute('download', result.video_filename);
+    downloadBtn.dataset.saveUrl = url;
+    downloadBtn.dataset.saveName = result.video_filename;
+    downloadBtn.lastChild.textContent = ' 下载 MP4';
+    const srtBtn = $('#srtDownloadBtn');
+    if (result.srt_url && result.srt_filename) {
+      srtBtn.classList.remove('hidden');
+      srtBtn.href = `${result.srt_url}?download=1`;
+      srtBtn.setAttribute('download', result.srt_filename);
+    } else {
+      srtBtn.classList.add('hidden');
+    }
+    const locateBtn = $('#locateBtn');
+    locateBtn.classList.toggle('hidden', !Desktop.canOpenFolder);
+    locateBtn.onclick = () => Desktop.revealFile('video', result.video_filename);
+    $('#playerMeta').textContent =
+      `${result.title} · ${result.slide_count} 页 · ${result.render_engine || '自动渲染'} · 时长 ${result.duration_label}`;
+    setupSubtitles(result);
+    stopPlayer();
+    setProgress(100, '视频已生成');
+    toast('讲解视频已生成');
+  }
+
+  function updateM4bOptions() {
+    const isM4b = $('#exportFormatSelect').value === 'm4b';
+    $('#m4bOptions').classList.toggle('hidden', !isM4b || state.videoMode === 'video');
+    if (!isM4b) return;
+    const text = textArea.value || '';
+    const chapters = (text.match(/^第[一二三四五六七八九十百千0-9]+[章节篇部讲节]/gm) || []).length;
+    $('#m4bChapterHint').textContent = chapters > 1
+      ? `已识别 ${chapters} 个章节书签${state.coverDataUrl ? ' · 已上传自定义封面' : ' · 使用内置封面'}`
+      : `未识别到多个一级标题，将生成 1 个整章书签${state.coverDataUrl ? ' · 已上传自定义封面' : ' · 使用内置封面'}`;
+  }
+
   function init() {
     applyPresetToFine('standard');
     updatePresetHint();
@@ -2453,6 +2906,72 @@
     restoreDraft();
     state.draftTimer = setInterval(saveDraft, 3000);
     initDesktop();
+    initV23();
+  }
+
+  function initV23() {
+    // AI 工作台
+    $('#aiRewriteBtn').addEventListener('click', openAiWorkbench);
+    $('#closeAi').addEventListener('click', closeAiWorkbench);
+    $('#aiMask').addEventListener('click', closeAiWorkbench);
+    $('#aiSettingsToggle').addEventListener('click', () => {
+      const body = $('#aiSettingsBody');
+      body.classList.toggle('hidden');
+      $('#aiSettingsToggle').setAttribute('aria-expanded', body.classList.contains('hidden') ? 'false' : 'true');
+      if (!body.classList.contains('hidden')) loadAiSettings();
+    });
+    $('#aiProviderSelect').addEventListener('change', () => {
+      const preset = (state.aiSettings?.presets || []).find((p) => p.id === $('#aiProviderSelect').value);
+      if (preset) {
+        $('#aiBaseUrlInput').value = preset.base_url || '';
+        $('#aiModelInput').value = preset.model || '';
+      }
+    });
+    $('#aiSaveBtn').addEventListener('click', saveAiSettings);
+    $('#aiTestBtn').addEventListener('click', testAiSettings);
+    $('#aiMinutes').addEventListener('change', updateAiBudget);
+    document.querySelectorAll('[data-ai-mode]').forEach((el) => {
+      el.addEventListener('click', () => setAiMode(el.dataset.aiMode));
+    });
+    $('#aiStartBtn').addEventListener('click', startAiRewrite);
+    $('#aiRegenBtn').addEventListener('click', startAiRewrite);
+    $('#aiPreviewBtn').addEventListener('click', previewAiResult);
+    $('#aiApplyBtn').addEventListener('click', applyAiResult);
+    $('#aiCancelBtn').addEventListener('click', closeAiWorkbench);
+
+    // 视频导出
+    $('#exportAudioMode').addEventListener('click', () => setVideoMode('audio'));
+    $('#exportVideoMode').addEventListener('click', () => setVideoMode('video'));
+    $('#slideImagesBtn').addEventListener('click', () => $('#slideImagesInput').click());
+    $('#slideImagesInput').addEventListener('change', async (ev) => {
+      state.slideImageFiles = Array.from(ev.target.files || []);
+      $('#slideImagesHint').textContent = state.slideImageFiles.length
+        ? `已选择 ${state.slideImageFiles.length} 张图片，下次导入 PPT 时按此顺序使用。`
+        : '未上传时自动使用 PowerPoint / LibreOffice / 内置卡片渲染。';
+      if (state.pptxFile) {
+        try { await stagePptxForVideo(state.pptxFile); } catch (err) { toast(err.message || '图片上传失败', true); }
+      }
+    });
+
+    // M4B 封面
+    $('#m4bCoverBtn').addEventListener('click', () => $('#m4bCoverInput').click());
+    $('#m4bCoverInput').addEventListener('change', (ev) => {
+      const file = (ev.target.files || [])[0];
+      if (!file) return;
+      if (file.size > 10 * 1024 * 1024) {
+        toast('封面图片请控制在 10MB 以内', true);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        state.coverDataUrl = String(reader.result || '');
+        $('#m4bCoverName').textContent = '封面：' + file.name;
+        updateM4bOptions();
+      };
+      reader.readAsDataURL(file);
+    });
+
+    loadVideoCapabilities();
   }
 
   /* ============================================================
@@ -2466,7 +2985,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v2.2';
+      $('#versionBadge').textContent = 'v2.3';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -2474,11 +2993,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '2.2'} 桌面版` : `v${info.app_version || '2.2'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '2.3'} 桌面版` : `v${info.app_version || '2.3'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.2.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.3.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;

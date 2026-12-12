@@ -30,7 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 APP_NAME = "中文语音工坊"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 ENTRY = str(ROOT / "desktop_app.py")
 ICON = str(ROOT / "assets" / "app.icns")
 
@@ -92,6 +92,11 @@ HIDDEN_IMPORTS = [
     "docx",
     "pptx",
     "pypdf",
+    "httpx",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "PIL.ImageOps",
     # 桌面壳：macOS 走原生 cocoa（WKWebView）
     "webview",
     "webview.platforms.cocoa",

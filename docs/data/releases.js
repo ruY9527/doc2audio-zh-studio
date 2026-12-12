@@ -20,11 +20,49 @@
  * ========================================================================== */
 window.RELEASES = [
   {
+    version: "2.3.0",
+    date: "2026-12-12",
+    title: "创作增强版：AI 口播改写、PPT 一键讲解视频与 M4B 章节有声书",
+    type: "major",
+    tag: "Latest",
+    summary:
+      "把「写完稿」到「出音频/视频」的链路一次打通：大模型智能改写与双人播客、PPT 逐页配音合成 1080p 讲解视频，以及带真实章节书签与封面的标准有声书。",
+    items: [
+      {
+        type: "feature",
+        text: "新增「✨ AI 润色」工作台：内置 DeepSeek / 通义千问 / 硅基流动 / Kimi / 本地 Ollama 五套预设，支持书面转口播、双人播客、1/3/5 分钟精华速听与无损自动标节奏四种模式。"
+      },
+      {
+        type: "feature",
+        text: "AI 改写支持 SSE 流式打字机预览、左右 Diff 彩色标签对比、试听前 100 字与一键应用；超过 4000 字自动按自然段分块，API Key 严格脱敏且只存本机。"
+      },
+      {
+        type: "feature",
+        text: "新增 PPTX 一键讲解视频：按页提取标题、正文与演讲者备注，Windows PowerPoint/WPS、LibreOffice + PyMuPDF、内置 Pillow 卡片三层渲染兜底，并支持自定义幻灯片图片序列。"
+      },
+      {
+        type: "improve",
+        text: "视频合成逐页精准音画同步，复用 BGM 闪避与 loudnorm；BGM 前奏/尾奏自动延长首尾页并同步偏移字幕，支持 720p/1080p、硬切/柔和淡化及烧录中文字幕。"
+      },
+      {
+        type: "feature",
+        text: "新增标准 M4B 有声书导出：按一级标题写入真实章节书签（FFMETADATA1），支持自定义封面或内置封面，浏览器内试听、下载与桌面端定位全链路打通。"
+      },
+      {
+        type: "improve",
+        text: "ffmpeg 统一走内置二进制且 Windows 全程无黑框，视频与 M4B 的临时文件使用相对路径规避盘符转义；历史记录同步支持视频与有声书类型。"
+      }
+    ],
+    notes: [
+      "100% 向后兼容 V1.0 ~ V2.2：所有旧 API、单测、工程文件、Windows / macOS / Linux 桌面版与 Docker 部署零回退。",
+      "AI 接口为可选能力：不配置模型时，原有文档转音频流程完全不受影响。"
+    ]
+  },
+  {
     version: "2.2.0",
     date: "2026-12-10",
     title: "全平台与团队部署版：macOS / Linux 桌面端，Docker 一条命令全组共用",
     type: "major",
-    tag: "Latest",
     summary:
       "把桌面端从 Windows 拓展到 macOS（.app / .dmg）与 Linux（.tar.gz / AppImage），并补上 Docker 局域网部署与三端并行自动发版，官网也会自动识别访客系统推荐下载。",
     items: [

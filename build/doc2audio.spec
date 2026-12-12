@@ -89,6 +89,14 @@ HIDDEN_IMPORTS = [
     "docx",
     "pptx",
     "pypdf",
+    # V2.3：AI 接口 / 视频渲染
+    "httpx",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "PIL.ImageOps",
+    "win32com.client",
+    "pythoncom",
     # 桌面壳
     "webview",
     "webview.platforms.winforms",

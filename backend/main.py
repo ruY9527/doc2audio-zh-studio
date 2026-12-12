@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
+import json
 import mimetypes
 import os
 import shutil
@@ -10,7 +12,7 @@ import subprocess
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from starlette.background import BackgroundTask
@@ -35,7 +37,14 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel, Field
 
-from . import config, subtitle_generator, tts_engine, update_checker
+from . import (
+    ai_rewriter,
+    config,
+    subtitle_generator,
+    tts_engine,
+    update_checker,
+    video_exporter,
+)
 from .audio_merger import (
     build_track,
     ensure_ffmpeg,
@@ -245,6 +254,8 @@ class SynthesizeRequest(BaseModel):
     mp3_bitrate: str = "128k"
     loudnorm: bool = False
     bgm: Optional[Dict[str, Any]] = None
+    # V2.3
+    cover_data_url: str = ""
 
 
 class BatchStartRequest(BaseModel):
@@ -263,6 +274,8 @@ class BatchStartRequest(BaseModel):
     mp3_bitrate: str = "128k"
     loudnorm: bool = False
     bgm: Optional[Dict[str, Any]] = None
+    # V2.3
+    cover_data_url: str = ""
 
 
 class PreviewSelectionRequest(BaseModel):
@@ -302,6 +315,41 @@ class ScenePresetRequest(BaseModel):
     name: str = ""
     description: str = ""
     settings: Dict[str, Any] = Field(default_factory=dict)
+
+
+# V2.3：AI 智能改写
+class AISettingsRequest(BaseModel):
+    provider: str = ""
+    base_url: str = ""
+    model: str = ""
+    api_key: str = ""
+    temperature: float = 0.7
+
+
+class AITestRequest(BaseModel):
+    settings: Optional[Dict[str, Any]] = None
+
+
+class AIRewriteRequest(BaseModel):
+    text: str = ""
+    mode: str = "oral_script"
+    options: Dict[str, Any] = Field(default_factory=dict)
+    settings: Optional[Dict[str, Any]] = None
+    stream: bool = False
+
+
+# V2.3：PPT 转讲解视频
+class VideoSynthesizeRequest(BaseModel):
+    pptx_session_id: str = ""
+    options: Dict[str, Any] = Field(default_factory=dict)
+    voice_id: str = config.DEFAULT_VOICE_ID
+    rate: float = 1.0
+    auto_pause: bool = True
+    pause_profile: Optional[Dict[str, Any]] = None
+    filename: str = ""
+    source_name: str = ""
+    bgm: Optional[Dict[str, Any]] = None
+    loudnorm: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -372,7 +420,9 @@ def _content_type(path: Path) -> str:
         return "audio/mpeg"
     if suffix == ".wav":
         return "audio/wav"
-    if suffix in (".m4a", ".mp4"):
+    if suffix == ".mp4":
+        return "video/mp4"
+    if suffix in (".m4a", ".m4b"):
         return "audio/mp4"
     if suffix == ".srt":
         return "application/x-subrip; charset=utf-8"
@@ -438,6 +488,34 @@ def _quote(text: str) -> str:
     from urllib.parse import quote
 
     return quote(text, safe="")
+
+
+def _decode_cover_data_url(value: str) -> Optional[Path]:
+    """把前端上传的封面 data URL 落到临时目录；空值返回 None。"""
+    raw_value = (value or "").strip()
+    if not raw_value:
+        return None
+    if not raw_value.startswith("data:image/") or "," not in raw_value:
+        raise HTTPException(status_code=400, detail="封面图片格式不正确。")
+    header, _, encoded = raw_value.partition(",")
+    mime = header[5:].split(";", 1)[0].lower()
+    ext = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+    }.get(mime)
+    if ext is None:
+        raise HTTPException(status_code=400, detail="仅支持 PNG / JPG / WebP 封面。")
+    try:
+        blob = base64.b64decode(encoded, validate=False)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="封面图片无法解码。") from exc
+    if not blob or len(blob) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="封面图片为空或超过 10MB。")
+    path = config.TMP_DIR / f"cover_{uuid.uuid4().hex[:12]}{ext}"
+    path.write_bytes(blob)
+    return path
 
 
 def _safe_child(base: Path, filename: str) -> Optional[Path]:
@@ -540,6 +618,9 @@ async def health() -> Dict[str, Any]:
             "scene_presets": True,
             "project_files": True,
             "check_update": True,
+            "ai_rewrite": True,
+            "pptx_video": True,
+            "m4b_audiobook": True,
             "export_formats": list(config.EXPORT_FORMATS),
         },
         "limits": {
@@ -697,6 +778,72 @@ async def mark_pauses_api(payload: MarkPausesRequest) -> Dict[str, Any]:
         "pause_profile": profile,
         "pause_count": count_pause_tokens(marked),
     }
+
+
+# ---------------------------------------------------------------------------
+# V2.3：AI 智能口播改写 / 双人播客
+# ---------------------------------------------------------------------------
+@app.get("/api/ai/settings")
+async def ai_get_settings() -> Dict[str, Any]:
+    return ai_rewriter.public_settings()
+
+
+@app.post("/api/ai/settings")
+async def ai_save_settings(payload: AISettingsRequest) -> Dict[str, Any]:
+    try:
+        return await asyncio.to_thread(
+            ai_rewriter.save_settings,
+            payload.model_dump(exclude_none=False),
+        )
+    except ai_rewriter.AIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post("/api/ai/test")
+async def ai_test(payload: AITestRequest) -> Dict[str, Any]:
+    settings = payload.settings or ai_rewriter.load_settings()
+    try:
+        return await ai_rewriter.test_connection(settings)
+    except ai_rewriter.AIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post("/api/ai/rewrite")
+async def ai_rewrite(payload: AIRewriteRequest):
+    if payload.mode not in config.AI_REWRITE_MODES:
+        raise HTTPException(status_code=400, detail="不支持的改写模式。")
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="正文为空，请先输入或上传文档。")
+    settings = payload.settings or ai_rewriter.load_settings()
+    if not payload.stream:
+        try:
+            return await ai_rewriter.rewrite_text(
+                payload.text,
+                payload.mode,
+                payload.options,
+                settings=settings,
+            )
+        except ai_rewriter.AIError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    async def events():
+        async for name, data in ai_rewriter.iter_rewrite_events(
+            payload.text,
+            payload.mode,
+            payload.options,
+            settings=settings,
+        ):
+            yield f"data: {json.dumps({'event': name, **data}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.post("/api/stats")
@@ -999,6 +1146,7 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
     if not filename:
         filename = default_filename(text)
 
+    cover_path = _decode_cover_data_url(payload.cover_data_url)
     state = task_manager.create()
     asyncio.create_task(
         task_manager.run(
@@ -1018,6 +1166,7 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
             mp3_bitrate=payload.mp3_bitrate,
             loudnorm=payload.loudnorm,
             bgm=payload.bgm,
+            cover_path=cover_path,
         )
     )
     ext = config.export_extension(payload.export_format)
@@ -1052,6 +1201,92 @@ async def task_cancel(task_id: str) -> Dict[str, Any]:
         "status": state.status,
         "message": "已请求取消" if ok else "任务已结束，无法取消",
     }
+
+
+# ---------------------------------------------------------------------------
+# V2.3：PPT 讲解视频
+# ---------------------------------------------------------------------------
+@app.get("/api/video/capabilities")
+async def video_capabilities() -> Dict[str, Any]:
+    return video_exporter.detect_capabilities()
+
+
+@app.post("/api/video/upload-pptx")
+async def video_upload_pptx(
+    file: UploadFile = File(...),
+    images: Optional[List[UploadFile]] = File(default=None),
+    pptx_mode: str = Form(default="smart"),
+) -> Dict[str, Any]:
+    filename = file.filename or "slides.pptx"
+    if Path(filename).suffix.lower() != ".pptx":
+        raise HTTPException(status_code=400, detail="请上传 .pptx 演示文稿。")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="上传的文件为空。")
+    if len(data) > config.MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件超过 {config.MAX_UPLOAD_BYTES // (1024 * 1024)}MB 限制。",
+        )
+    image_blobs: List[Tuple[str, bytes]] = []
+    for item in images or []:
+        blob = await item.read()
+        if blob:
+            image_blobs.append((item.filename or "", blob))
+    session = video_exporter.stage_pptx(data, filename, image_blobs)
+    try:
+        slides = await asyncio.to_thread(
+            video_exporter.parse_pptx_slides,
+            Path(session["pptx_path"]),
+            pptx_mode,
+        )
+    except Exception as exc:  # noqa: BLE001
+        video_exporter.drop_session(session["session_id"])
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "pptx_session_id": session["session_id"],
+        "filename": filename,
+        "slides": [s.to_dict() for s in slides],
+        "slide_count": len(slides),
+        "custom_image_count": len(image_blobs),
+        "capabilities": video_exporter.detect_capabilities(),
+    }
+
+
+@app.post("/api/video/synthesize-pptx")
+async def video_synthesize(payload: VideoSynthesizeRequest) -> Dict[str, Any]:
+    session = video_exporter.get_session(payload.pptx_session_id)
+    if session is None:
+        raise HTTPException(status_code=400, detail="PPT 会话不存在或已过期，请重新上传。")
+    state = task_manager.create()
+    asyncio.create_task(
+        video_exporter.synthesize_pptx_video(
+            state,
+            session_id=payload.pptx_session_id,
+            options=payload.options,
+            voice_id=payload.voice_id,
+            rate=payload.rate,
+            auto_pause=payload.auto_pause,
+            pause_profile=payload.pause_profile,
+            filename=payload.filename or Path(session.get("filename") or "讲解视频").stem,
+            source_name=payload.source_name or session.get("filename", ""),
+            bgm=payload.bgm,
+            loudnorm=payload.loudnorm,
+        )
+    )
+    return {
+        "task_id": state.task_id,
+        "status": state.status,
+        "pptx_session_id": payload.pptx_session_id,
+    }
+
+
+@app.get("/api/video/{filename}")
+async def video_file(request: Request, filename: str, download: int = Query(default=0)):
+    path = _safe_child(config.VIDEO_DIR, filename)
+    if path is None or path.suffix.lower() != ".mp4":
+        raise HTTPException(status_code=404, detail="视频文件不存在。")
+    return _stream_file(request, path, download=bool(download), download_name=Path(filename).name)
 
 
 # ---------------------------------------------------------------------------
@@ -1330,6 +1565,7 @@ async def batch_start(payload: BatchStartRequest) -> Dict[str, Any]:
             "mp3_bitrate": payload.mp3_bitrate,
             "loudnorm": payload.loudnorm,
             "bgm": payload.bgm,
+            "cover_path": _decode_cover_data_url(payload.cover_data_url),
         },
     )
     asyncio.create_task(batch_manager.run(batch))
@@ -1405,6 +1641,7 @@ async def history_delete(record_id: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 _DESKTOP_FOLDERS = {
     "outputs": "OUTPUT_DIR",
+    "videos": "VIDEO_DIR",
     "subtitles": "SUBTITLE_DIR",
     "archives": "ARCHIVE_DIR",
     "data": "DATA_DIR",
@@ -1413,6 +1650,7 @@ _DESKTOP_FOLDERS = {
 
 _DESKTOP_CATEGORIES = {
     "audio": "OUTPUT_DIR",
+    "video": "VIDEO_DIR",
     "subtitle": "SUBTITLE_DIR",
     "archive": "ARCHIVE_DIR",
 }
