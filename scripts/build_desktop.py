@@ -236,12 +236,22 @@ def _bundle_root() -> Path:
 
 
 def _internal_dir(base: Path) -> Path:
-    """定位 PyInstaller 6 的 ``_internal`` 目录（macOS 在 Contents/Frameworks 下）。"""
-    if (base / "_internal").is_dir():
-        return base / "_internal"
-    for candidate in base.rglob("_internal"):
-        if candidate.is_dir():
+    """定位 PyInstaller 6 的资源根目录：
+    - Windows / Linux onedir: ``<base>/_internal``
+    - macOS .app bundle:      ``<base>/Contents/Frameworks``（或 ``Contents/Resources``）
+    """
+    for candidate in (
+        base / "_internal",
+        base / "Contents" / "Frameworks",
+        base / "Contents" / "Resources",
+    ):
+        if (candidate / "frontend" / "index.html").exists():
             return candidate
+    for candidate in base.rglob("frontend"):
+        if candidate.is_dir() and (candidate / "index.html").exists():
+            return candidate.parent
+    if (base / "Contents" / "Frameworks").is_dir():
+        return base / "Contents" / "Frameworks"
     return base / "_internal"
 
 
