@@ -191,6 +191,9 @@ SEGMENT_TARGET_MIN = 500         # 超长段安全切分的目标下界
 SEGMENT_TARGET_MAX = 600         # 超长段安全切分的目标上界
 SEGMENT_JOIN_GAP_MS = 120        # 超长段切分后的极小过渡
 VOICE_SWITCH_GAP_MS = 300        # 角色切换处的柔和换人停顿
+# 「不停顿 / 连读」跨块紧接：极限静音裁剪 + 短交叉淡化，消除接缝停顿与爆音
+TIGHT_JOIN_KEEP_MS = 8           # 紧接时首尾最多保留的余韵（普通模式 40~45ms）
+TIGHT_JOIN_CROSSFADE_MS = 8      # 紧接交叉淡化时长，不超过较短音频的一半
 CONCURRENCY = 4                  # 受控并发
 MAX_RETRY = 3                    # 单块重试次数
 RETRY_BASE_DELAY = 1.2           # 指数退避基数（秒）

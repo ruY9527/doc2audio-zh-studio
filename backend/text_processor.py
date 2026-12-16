@@ -76,8 +76,46 @@ _SSML_PAUSE_RE = r"""
     \s* /? \s* >
 """
 
+# --- 「不停顿 / 连读」标记（V2.4）-------------------------------------------
+# 括号内必须由关键词完整构成，（不停顿地工作）/ [连读规则] 一律不命中。
+_NO_PAUSE_WORDS = r"不停顿|无缝|不换气|nopause|no[\s_\-]*pause|no[\s_\-]*break"
+_FLOW_WORDS = r"连读|不停顿|nopause|no[\s_\-]*pause|no[\s_\-]*break|flow"
+
+# 包裹型起止标签先于点状标签参与统一词法扫描：只有找到了对应闭合标签，
+# build_segments 才把它当作 [连读]...[/连读] 处理；否则退回点状「不停顿」。
+_FLOW_OPEN_RE = re.compile(
+    r"""
+    [\[［【（(] \s*
+    (?P<flowopen>""" + _FLOW_WORDS + r""")
+    \s* [\]］】）)]
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_FLOW_CLOSE_RE = re.compile(
+    r"""
+    [\[［【（(] \s* / \s*
+    (?P<flowclose>""" + _FLOW_WORDS + r""")
+    \s* [\]］】）)]
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_NO_PAUSE_TAG_RE = re.compile(
+    r"""
+    [\[［【（(] \s*
+    (?P<np>""" + _NO_PAUSE_WORDS + r""")
+    \s* [\]］】）)]
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_FLOW_OPEN_SRC = _FLOW_OPEN_RE.pattern
+_FLOW_CLOSE_SRC = _FLOW_CLOSE_RE.pattern
+_NO_PAUSE_TAG_SRC = _NO_PAUSE_TAG_RE.pattern
+
 MANUAL_PAUSE_RE = re.compile(
-    "(?:" + _BRACKET_PAUSE_RE + ")|(?:" + _SSML_PAUSE_RE + ")",
+    "(?:" + _FLOW_OPEN_SRC + ")|(?:" + _FLOW_CLOSE_SRC + ")"
+    "|(?: " + _NO_PAUSE_TAG_SRC + ")"
+    "|(?: " + _BRACKET_PAUSE_RE + ")|(?:" + _SSML_PAUSE_RE + ")",
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -151,7 +189,9 @@ DIRECTIVE_RE = re.compile(_DIRECTIVE_RE, re.IGNORECASE | re.VERBOSE)
 
 # 一次扫描同时吃掉「停顿标签」与「指令标签」，保证文本切分绝对不重复也不遗漏
 COMBINED_TAG_RE = re.compile(
-    "(?:" + _BRACKET_PAUSE_RE + ")|(?:" + _SSML_PAUSE_RE + ")|(?:" + _DIRECTIVE_RE + ")",
+    "(?:" + _FLOW_OPEN_SRC + ")|(?:" + _FLOW_CLOSE_SRC + ")"
+    "|(?: " + _NO_PAUSE_TAG_SRC + ")"
+    "|(?: " + _BRACKET_PAUSE_RE + ")|(?:" + _SSML_PAUSE_RE + ")|(?:" + _DIRECTIVE_RE + ")",
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -232,6 +272,8 @@ class Segment:
     # --- V2.1 音字分离：实际喂给 edge-tts 的读音文本 -------------------------
     # 空字符串表示与 text 相同。字幕、字数统计、界面展示永远只用 text。
     tts_text: str = ""
+    # --- V2.4 不停顿：本块结束后与下一 speech 块零间隙紧接（抑制静音间隙）----
+    tight_join: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -512,7 +554,21 @@ def _is_cjk_or_punct(ch: str) -> bool:
 
 
 def count_pause_tokens(text: str) -> int:
-    return len(MANUAL_PAUSE_RE.findall(text or ""))
+    """正时长手动停顿数：0 秒写法与「不停顿 / 连读」标签不计入。"""
+    return sum(
+        1
+        for match in MANUAL_PAUSE_RE.finditer(text or "")
+        if parse_pause_match_ms(match) > 0
+    )
+
+
+def count_no_pause_tokens(text: str) -> int:
+    """零停顿事件数（不停顿标签、连读起止标签、显式 0 秒停顿）。"""
+    return sum(
+        1
+        for match in MANUAL_PAUSE_RE.finditer(text or "")
+        if parse_pause_match_ms(match) == 0
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -527,9 +583,13 @@ def parse_pause_match_ms(match: "re.Match[str]") -> int:
     - 省略单位：数值 ``<= 20`` 视为秒，``> 20`` 视为毫秒；
     - 无参数：``short``/``短`` → 400ms，``long``/``长`` → 1500ms，
       ``break``/``silence`` → 1000ms，``pause``/``停顿`` → 800ms；
-    - 结果统一裁剪到 [MANUAL_PAUSE_MIN_MS, MANUAL_PAUSE_MAX_MS]。
+    - 结果统一裁剪到 [MANUAL_PAUSE_MIN_MS, MANUAL_PAUSE_MAX_MS]；
+    - V2.4：显式 0 秒、点状「不停顿」与包裹型「连读」起止标签一律返回 0，
+      不再被抬升为 100ms，也不会拆出静音块。
     """
     groups = match.groupdict()
+    if groups.get("np") or groups.get("flowopen") or groups.get("flowclose"):
+        return 0
     value = groups.get("value")
     unit = groups.get("unit") or ""
     tag2 = groups.get("tag2")
@@ -550,6 +610,9 @@ def parse_pause_match_ms(match: "re.Match[str]") -> int:
             num = float(value)
         except (TypeError, ValueError):
             num = 0.0
+        # 用户写死 0（0秒 / 0s / 0ms）就是「不停顿」，不得抬升为 100ms
+        if num == 0:
+            return 0
         low_unit = unit.lower()
         if low_unit in ("ms", "毫秒"):
             ms = num
@@ -595,6 +658,10 @@ def normalize_pause_tokens(text: str, *, keep_spacing: bool = True) -> str:
         return ""
 
     def _repl(match: "re.Match[str]") -> str:
+        groups = match.groupdict()
+        # 用户手写的「不停顿 / 连读」是朗读意图，清洗时原样保留
+        if groups.get("np") or groups.get("flowopen") or groups.get("flowclose"):
+            return match.group(0)
         return format_pause_token(parse_pause_match_ms(match))
 
     return MANUAL_PAUSE_RE.sub(_repl, text)
@@ -864,8 +931,34 @@ def iter_blocks(text: str) -> List[Tuple[str, str]]:
     return blocks
 
 
+# 只在送给 TTS 的文本里移除的停顿标点；字幕文本永远保留原标点。
+# - _WEAK_TTS_CHARS：用于 [连读]...[/连读] 区间内，消除句内逗号/顿号/分号/冒号/空格停顿；
+# - _POINT_NO_PAUSE_CHARS：用于点状 [不停顿] 紧邻处，同时消除紧贴的句号/问号/感叹号，
+#   因为 edge-tts 遇到句号自身就会停顿 600~800ms，否则用户插了 [不停顿] 仍会明显停顿。
+_WEAK_TTS_CHARS = "，、；：,; \t　"
+_POINT_NO_PAUSE_CHARS = _WEAK_TTS_CHARS + "。！？!?…"
+
+
+def _strip_weak_chars(text: str) -> str:
+    return "".join(ch for ch in text if ch not in _WEAK_TTS_CHARS)
+
+
+def _flow_spans(text: str) -> List[Tuple[int, int]]:
+    """找出有闭合标签的 [连读]...[/连读] 区间（绝对偏移，闭开区间）。"""
+    spans: List[Tuple[int, int]] = []
+    for opening in _FLOW_OPEN_RE.finditer(text or ""):
+        closing = _FLOW_CLOSE_RE.search(text, opening.end())
+        if closing:
+            spans.append((opening.start(), closing.end()))
+    return spans
+
+
+def _in_flow_span(pos: int, spans: Sequence[Tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
 def _iter_tokens(text: str) -> Iterable[Tuple[str, Any]]:
-    """把一段文本切成 ('text', str) / ('pause', ms) / ('directive', match) 序列。"""
+    """把一段文本切成 text / pause / no_pause / flow_open / flow_close / directive。"""
     pos = 0
     for match in COMBINED_TAG_RE.finditer(text):
         if match.start() > pos:
@@ -873,8 +966,16 @@ def _iter_tokens(text: str) -> Iterable[Tuple[str, Any]]:
             if chunk:
                 yield ("text", chunk)
         groups = match.groupdict()
-        if groups.get("tag") or groups.get("tag2"):
-            yield ("pause", parse_pause_match_ms(match))
+        if groups.get("flowopen"):
+            yield ("flow_open", match)
+        elif groups.get("flowclose"):
+            yield ("flow_close", match)
+        elif groups.get("np"):
+            yield ("no_pause", match)
+        elif groups.get("tag") or groups.get("tag2"):
+            ms = parse_pause_match_ms(match)
+            # 显式 0 秒停顿就是「不停顿」事件，绝不拆出静音块
+            yield ("no_pause" if ms == 0 else "pause", ms if ms else match)
         else:
             yield ("directive", match)
         pos = match.end()
@@ -1028,8 +1129,9 @@ def build_segments(
 ) -> List[Segment]:
     """把文本编排为有序事件列表（V2.0：含多角色与局部语速/语气）。
 
-    ``initial_context`` 是 V2.1 局部试听用的起始发声状态（由
-    :func:`extract_context_at_offset` 从前文推导）；不传时行为与 V2.0 相同。
+    V2.4 起支持「不停顿 / 连读」四类场景：跨行合并、句中标点消停（音字分离）、
+    角色切换零间隙紧接、包裹型连读。``tts_text`` 只影响发声，``text`` 永远
+    完整保留字幕标点。``initial_context`` 仍是 V2.1 局部试听的起始发声状态。
     """
     profile = dict(DEFAULT_PAUSE_PROFILE)
     if pause_profile:
@@ -1039,6 +1141,7 @@ def build_segments(
 
     if blocks is None:
         blocks = iter_blocks(text)
+    blocks = list(blocks)
 
     segments: List[Segment] = []
     ctx = initial_context.clone() if initial_context is not None else SpeechContext()
@@ -1047,8 +1150,22 @@ def build_segments(
     last_was_pause = True  # 开头不补停顿
 
     soft_wrap_mode = _has_closing_soft(text or "")
+    # 用 blocks 自身拼接，保证 token 绝对偏移与 flow_spans 始终同一坐标系
+    flow_spans = _flow_spans("\n".join(b[0] for b in blocks))
 
-    def _speech_from_ctx(chunk: str, role: str, group: int) -> Segment:
+    block_bases: List[int] = []
+    running = 0
+    for block_text, _ in blocks:
+        block_bases.append(running)
+        running += len(block_text) + 1
+
+    def _speech_from_ctx(
+        chunk: str,
+        role: str,
+        group: int,
+        tts_chunk: str = "",
+        tight: bool = False,
+    ) -> Segment:
         return Segment(
             type="speech",
             text=chunk,
@@ -1060,18 +1177,57 @@ def build_segments(
             pitch=f"{int(ctx.pitch):+d}Hz",
             chapter_index=chapter_index,
             chapter_title=chapter_title,
+            tts_text=tts_chunk if tts_chunk and tts_chunk != chunk else "",
+            tight_join=tight,
         )
 
-    def push_speech(chunk: str, role: str) -> None:
+    def _try_merge(display: str, tts: str, role: str, *, strip_prev_tail: bool = False) -> bool:
+        """上下文一致且未超长时并入上一 speech 块，彻底取消拼接断层。"""
+        if not segments or segments[-1].type != "speech":
+            return False
+        prev = segments[-1]
+        same_context = (
+            prev.voice_id == ctx.voice_id
+            and prev.rate == round(ctx.rate, 3)
+            and prev.volume == f"{int(ctx.volume):+d}%"
+            and prev.pitch == f"{int(ctx.pitch):+d}Hz"
+            and prev.chapter_index == chapter_index
+        )
+        if not same_context or len(prev.text) + len(display) > MAX_SEGMENT_CHARS:
+            # 无法整段合并时至少做到零间隙紧接，绝不插入默认停顿
+            prev.tight_join = True
+            return False
+        prev_tts = prev.tts_text or prev.text
+        if strip_prev_tail:
+            prev_tts = prev_tts.rstrip(_POINT_NO_PAUSE_CHARS)
+        new_tts = prev_tts + (tts if tts else display)
+        prev.text = prev.text + display
+        prev.tts_text = new_tts if new_tts != prev.text else ""
+        return True
+
+    def push_speech(
+        chunk: str,
+        role: str,
+        *,
+        tts_chunk: str = "",
+        tight: bool = False,
+        allow_merge: bool = False,
+        strip_prev_tail: bool = False,
+        keep_flags: Optional[Sequence[bool]] = None,
+    ) -> None:
         nonlocal last_was_pause, group_id
         chunk = chunk.strip()
         if not chunk:
             return
-        # 角色切换处自动补一段柔和的换人停顿（中间没有显式停顿时才补）
+        if allow_merge and _try_merge(chunk, tts_chunk, role, strip_prev_tail=strip_prev_tail):
+            last_was_pause = False
+            return
+        # 角色切换处自动补一段柔和的换人停顿；tight_join 边界一律抑制
         if (
             segments
             and segments[-1].type == "speech"
             and segments[-1].voice_id != ctx.voice_id
+            and not segments[-1].tight_join
         ):
             segments.append(
                 Segment(
@@ -1083,10 +1239,35 @@ def build_segments(
                 )
             )
         pieces = split_long_text(chunk)
+        # 按 display 的切点同步切 tts_text，保证音字分离后仍然逐块对齐
+        tts_pieces: List[str] = []
+        if keep_flags is not None:
+            search_from = 0
+            for piece in pieces:
+                cut = chunk.find(piece, search_from)
+                if cut < 0:
+                    cut = search_from
+                end = min(len(chunk), cut + len(piece))
+                tts_pieces.append(
+                    "".join(
+                        ch for ch, keep in zip(chunk[cut:end], keep_flags[cut:end]) if keep
+                    )
+                )
+                search_from = end
         for i, piece in enumerate(pieces):
             group_id += 1
-            segments.append(_speech_from_ctx(piece, role, group_id))
-            if i < len(pieces) - 1:
+            last_piece = i == len(pieces) - 1
+            seg_tts = tts_pieces[i] if i < len(tts_pieces) else ""
+            segments.append(
+                _speech_from_ctx(
+                    piece,
+                    role,
+                    group_id,
+                    seg_tts,
+                    tight if last_piece else False,
+                )
+            )
+            if not last_piece:
                 segments.append(
                     Segment(
                         type="pause",
@@ -1118,7 +1299,26 @@ def build_segments(
         )
         last_was_pause = True
 
-    for block_text, role in blocks:
+    def _starts_with_join(marked: str, block_base: int) -> bool:
+        """只有行首是点状不停顿、显式 0 秒停顿、或无闭合孤立 [连读] 时才取消上一段尾停顿。
+        成对包裹 [连读]...[/连读] 只作用于区间内部，绝不吞掉上一段的正常停顿。
+        """
+        m = MANUAL_PAUSE_RE.match(marked)
+        if not m:
+            return False
+        if parse_pause_match_ms(m) != 0:
+            return False
+        groups = m.groupdict()
+        if groups.get("flowopen") or groups.get("flowclose"):
+            if _in_flow_span(block_base + m.start(), flow_spans):
+                return False
+        return True
+
+    flow_active = False
+    join_pending = False
+    pending_block_pause_ms = 0
+
+    for bi, (block_text, role) in enumerate(blocks):
         body = block_text.strip()
         if not body:
             continue
@@ -1126,30 +1326,134 @@ def build_segments(
         if parse_dialogue_prefix:
             body, _ = _apply_dialogue_prefix(body, ctx)
 
-        buffer: List[str] = []
-        had_manual_tail = False
+        # 上一块末尾的自动停顿延迟到这里再决定：本块以点状 [不停顿] 开头则整段取消
+        base = block_bases[bi] + max(0, block_text.find(body))
+        starts_join = bool(join_pending or flow_active or _starts_with_join(body, base))
+        if pending_block_pause_ms:
+            if starts_join:
+                if segments and segments[-1].type == "speech":
+                    segments[-1].tight_join = True
+            else:
+                push_pause(pending_block_pause_ms, manual=False)
+            pending_block_pause_ms = 0
+        join_pending = starts_join
 
-        def flush(block_role: str = role) -> None:
-            joined = "".join(buffer).strip()
-            buffer.clear()
-            if joined:
-                push_speech(joined, block_role)
+        chars: List[str] = []
+        keep: List[bool] = []
+        tight_flag = False       # 最近一次文字之后出现了点状不停顿标记
+        had_manual_tail = False
+        trim_leading_weak = False
+        trim_leading_space = False
+
+        def trim_trailing_weak() -> None:
+            """把紧邻点状 [不停顿] 左侧的停顿标点从 tts 中移除（字幕仍保留）。"""
+            i = len(chars) - 1
+            while i >= 0 and chars[i] in _POINT_NO_PAUSE_CHARS and keep[i]:
+                keep[i] = False
+                i -= 1
+
+        def handle_no_pause() -> None:
+            nonlocal tight_flag, trim_leading_weak, trim_leading_space
+            trim_trailing_weak()
+            # 标签紧邻的空白不进入字幕正文；标点一律原样保留
+            while chars and chars[-1].isspace():
+                chars.pop()
+                keep.pop()
+            trim_leading_weak = True
+            trim_leading_space = True
+            tight_flag = True
+
+        def append_text(chunk: str) -> None:
+            nonlocal trim_leading_weak, trim_leading_space, tight_flag
+            if trim_leading_space:
+                chunk = chunk.lstrip()
+                trim_leading_space = False
+            if not chunk:
+                return
+            flags: List[bool] = []
+            leading_weak_active = trim_leading_weak
+            for ch in chunk:
+                if flow_active and ch in _WEAK_TTS_CHARS:
+                    flags.append(False)
+                elif leading_weak_active and ch in _POINT_NO_PAUSE_CHARS:
+                    flags.append(False)
+                else:
+                    leading_weak_active = False
+                    flags.append(True)
+            chars.extend(chunk)
+            keep.extend(flags)
+            trim_leading_weak = leading_weak_active
+            tight_flag = False
+
+        def flush(*, tight: bool = False) -> None:
+            nonlocal join_pending
+            while chars and chars[0].isspace():
+                chars.pop(0)
+                keep.pop(0)
+            while chars and chars[-1].isspace():
+                chars.pop()
+                keep.pop()
+            if not chars:
+                return
+            display = "".join(chars)
+            tts = "".join(ch for ch, ok in zip(chars, keep) if ok)
+            push_speech(
+                display,
+                role,
+                tts_chunk=tts,
+                tight=tight,
+                allow_merge=join_pending,
+                strip_prev_tail=join_pending and not flow_active,
+                keep_flags=keep,
+            )
+            chars.clear()
+            keep.clear()
+            join_pending = False
 
         for kind, payload in _iter_tokens(body):
             if kind == "text":
-                buffer.append(payload)
+                append_text(payload)
+            elif kind == "no_pause":
+                handle_no_pause()
+            elif kind == "flow_open":
+                if _in_flow_span(base + payload.start(), flow_spans):
+                    # 成对 [连读]...[/连读] 仅作用于区间内部，不吞区间外前文标点或停顿
+                    flow_active = True
+                else:
+                    handle_no_pause()
+            elif kind == "flow_close":
+                if _in_flow_span(base + payload.start(), flow_spans):
+                    # 成对 [/连读] 仅结束连读区间，不擅自取消本段末尾的正常自动停顿
+                    flow_active = False
+                else:
+                    handle_no_pause()
             elif kind == "pause":
-                flush()
+                flush(tight=False)
                 push_pause(int(payload), manual=True, force=True)
                 had_manual_tail = True
+                tight_flag = False
+                trim_leading_weak = False
+                trim_leading_space = False
+                join_pending = False
             else:  # directive
-                flush()
+                carry_join = tight_flag
+                flush(tight=tight_flag)
+                join_pending = carry_join
                 _apply_directive(
                     payload, ctx, stack, soft_wrap_mode=soft_wrap_mode
                 )
-                had_manual_tail = False
+                tight_flag = False
+                trim_leading_weak = False
+                trim_leading_space = False
 
-        flush()
+        end_join = bool(tight_flag or flow_active)
+        flush(tight=end_join)
+        join_pending = end_join
+        pending_block_pause_ms = (
+            _pause_for_role(role, profile)
+            if auto_pause and not had_manual_tail and not end_join
+            else 0
+        )
 
         # 起止上下文在块结束时不能残留包裹状态，避免影响下一段
         while stack:
@@ -1159,9 +1463,6 @@ def build_segments(
             ctx.volume = restored.volume
             ctx.pitch = restored.pitch
             ctx.tone = restored.tone
-
-        if auto_pause and not had_manual_tail:
-            push_pause(_pause_for_role(role, profile), manual=False)
 
     # 去掉末尾停顿
     while segments and segments[-1].type == "pause":
@@ -1225,19 +1526,60 @@ def mark_pauses(
     if not auto_pause:
         return clean_text(normalized)
 
+    norm_blocks = [
+        (normalize_pause_tokens(block_text.strip()), role)
+        for block_text, role in blocks
+        if block_text.strip()
+    ]
+    joined_norm = "\n".join(b[0] for b in norm_blocks)
+    flow_spans = _flow_spans(joined_norm)
+    bases: List[int] = []
+    running = 0
+    for btext, _ in norm_blocks:
+        bases.append(running)
+        running += len(btext) + 1
+
     lines_out: List[str] = []
-    for block_text, role in blocks:
-        # 先规范化异构标签，用户看到的始终是统一的 [停顿 X秒]
-        body = normalize_pause_tokens(block_text.strip())
-        if not body:
+    flow_open_active = False
+    for idx, (body, role) in enumerate(norm_blocks):
+        base = bases[idx]
+        for kind, payload in _iter_tokens(body):
+            if kind == "flow_open" and _in_flow_span(base + payload.start(), flow_spans):
+                flow_open_active = True
+            elif kind == "flow_close" and _in_flow_span(base + payload.start(), flow_spans):
+                flow_open_active = False
+
+        # 处于跨行 [连读]...[/连读] 内部时，绝不在行尾强行追加默认停顿
+        if flow_open_active:
+            lines_out.append(body)
             continue
-        # 已有手动停顿标记收尾时，不再补默认停顿，避免重复累加
+
+        # 已有手动停顿或点状 [不停顿] / [停顿 0秒] 收尾时，不再补默认停顿
+        # 注意：若行尾仅是成对 [/连读] 闭合标签，仍应保留本段正常的默认停顿
         stripped = body.rstrip()
         tail_has_manual = False
         matches = list(MANUAL_PAUSE_RE.finditer(body))
         if matches and stripped.endswith(matches[-1].group(0)):
-            tail_has_manual = True
-        if tail_has_manual:
+            last_m = matches[-1]
+            g = last_m.groupdict()
+            is_paired_flow_close = bool(
+                g.get("flowclose") and _in_flow_span(base + last_m.start(), flow_spans)
+            )
+            if not is_paired_flow_close:
+                tail_has_manual = True
+
+        # 下一行若以点状 [不停顿] / [停顿 0秒] 开头，当前行尾也不应补默认停顿
+        next_starts_join = False
+        if idx + 1 < len(norm_blocks):
+            nxt_body = norm_blocks[idx + 1][0]
+            nxt_base = bases[idx + 1]
+            nm = MANUAL_PAUSE_RE.match(nxt_body)
+            if nm and parse_pause_match_ms(nm) == 0:
+                ng = nm.groupdict()
+                if not ((ng.get("flowopen") or ng.get("flowclose")) and _in_flow_span(nxt_base + nm.start(), flow_spans)):
+                    next_starts_join = True
+
+        if tail_has_manual or next_starts_join:
             lines_out.append(body)
             continue
         lines_out.append(f"{body} {format_pause_token(_pause_for_role(role, profile))}")
@@ -1255,7 +1597,12 @@ def text_stats(
 ) -> Dict[str, Any]:
     """字数、段数、手动停顿数与预计时长（全部忽略控制标签）。"""
     clean = text or ""
-    manual_pauses = [parse_pause_match_ms(m) for m in MANUAL_PAUSE_RE.finditer(clean)]
+    # 0 秒与「不停顿 / 连读」不是正停顿，只单独计数，不抬升为 100ms
+    manual_pauses = [
+        ms for ms in (parse_pause_match_ms(m) for m in MANUAL_PAUSE_RE.finditer(clean))
+        if ms > 0
+    ]
+    no_pause_count = count_no_pause_tokens(clean)
 
     char_count = effective_char_count(clean)
 
@@ -1296,6 +1643,7 @@ def text_stats(
         "heading_count": sum(1 for _, role in blocks if role == _ROLE_HEADING),
         "list_count": sum(1 for _, role in blocks if role == _ROLE_LIST),
         "manual_pause_count": len(manual_pauses),
+        "no_pause_count": no_pause_count,
         "manual_pause_ms": sum(manual_pauses),
         "auto_pause_ms": pause_total,
         "pause_count": sum(1 for s in segments if s.type == "pause"),

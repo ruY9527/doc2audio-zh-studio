@@ -137,15 +137,54 @@ button, input, textarea { font-family: inherit; }
 }
 .btn-soft:hover:not(:disabled) { background: #e6efff; }
 
+.rhythm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 3px 8px 3px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f8fafc;
+}
+.rhythm-sep {
+  width: 1px;
+  height: 16px;
+  background: #dbe3ef;
+  margin: 0 2px;
+}
+
 .btn-chip {
   border-color: var(--line);
   background: #fff;
   color: var(--text-sub);
-  padding: 5px 10px;
+  padding: 4px 10px;
   font-size: 12.5px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 .btn-chip:hover { border-color: #bcd0f7; color: var(--primary); background: #f7faff; }
+.btn-chip.btn-chip-flow {
+  border-color: #5eead4;
+  color: #0f766e;
+  background: #f0fdfa;
+  font-weight: 500;
+}
+.btn-chip.btn-chip-flow:hover {
+  border-color: #14b8a6;
+  color: #0d5f58;
+  background: #ccfbf1;
+}
+.btn-chip.btn-chip-flow.is-active {
+  border-color: #0d9488;
+  color: #fff;
+  background: #0d9488;
+}
+.btn-chip.btn-chip-flow.is-active:hover {
+  border-color: #0f766e;
+  background: #0f766e;
+  color: #fff;
+}
 
 .btn-sm { padding: 5px 10px; font-size: 12.5px; }
 .btn-block { width: 100%; padding: 12px; font-size: 14px; font-weight: 600; }
@@ -1389,6 +1428,7 @@ html.is-desktop-shell .version-badge {
 .ai-tag-pause { background: #fde68a; color: #78350f; border-radius: 3px; padding: 0 2px; }
 .ai-tag-voice { background: #bfdbfe; color: #1e3a8a; border-radius: 3px; padding: 0 2px; }
 .ai-tag-emphasis { background: #bbf7d0; color: #14532d; border-radius: 3px; padding: 0 2px; }
+.ai-tag-nopause { background: #ccfbf1; color: #115e59; border-radius: 3px; padding: 0 2px; }
 .ai-tag-tone { background: #fbcfe8; color: #831843; border-radius: 3px; padding: 0 2px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px; border-top: 1px solid var(--line, #e5e7eb); flex-wrap: wrap; }
 

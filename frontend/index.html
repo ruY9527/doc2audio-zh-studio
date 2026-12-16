@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>中文语音工坊 · Doc2Audio</title>
-<link rel="stylesheet" href="/styles.css" />
+<link rel="stylesheet" href="/styles.css?v=2.3.1" />
 </head>
 <body>
 <header class="topbar">
@@ -106,7 +106,7 @@
         </button>
 
         <button class="btn btn-ghost btn-sm" id="previewSelectionBtn" type="button" disabled
-          title="选中一段文字可快速试听（Ctrl+Shift+P），自动继承前文的角色与语气">
+          title="选中一段文字可快速试听（Ctrl+Shift+P），自动继承前文角色与语气，完整支持 [不停顿]/[连读]">
           ▶ 试听选中 <span id="selectionCount" class="selection-count"></span>
         </button>
 
@@ -130,11 +130,18 @@
 
         <span class="toolbar-divider"></span>
 
-        <span class="tool-group-label" title="支持 [停顿 1秒]、[pause]、[break]、[pause 1.5s]、[break=2s]、<break time=&quot;1s&quot;/>">插入停顿</span>
-        <button class="btn btn-chip" data-pause="0.5" type="button">+0.5秒</button>
-        <button class="btn btn-chip" data-pause="1" type="button">+1秒</button>
-        <button class="btn btn-chip" data-pause="2" type="button">+2秒</button>
-        <button class="btn btn-chip" id="customPauseBtn" type="button">自定义</button>
+        <div class="rhythm-group" role="group" aria-label="停顿与连读控制">
+          <span class="tool-group-label" title="支持 [停顿 1秒]、[不停顿]、[连读]...[/连读]、[pause]、[break] 等标记">停顿控制</span>
+          <button class="btn btn-chip btn-chip-flow" id="noPauseBtn" type="button"
+            title="光标处插入 [不停顿]；选中文字时点击设为 [连读]...[/连读]，再次点击取消">
+            🔗 不停顿
+          </button>
+          <span class="rhythm-sep" aria-hidden="true"></span>
+          <button class="btn btn-chip" data-pause="0.5" type="button">+0.5秒</button>
+          <button class="btn btn-chip" data-pause="1" type="button">+1秒</button>
+          <button class="btn btn-chip" data-pause="2" type="button">+2秒</button>
+          <button class="btn btn-chip" id="customPauseBtn" type="button">自定义</button>
+        </div>
 
         <span class="spacer"></span>
         <button class="btn btn-ghost btn-sm" id="pronDictBtn" type="button" title="管理英文缩写与多音字读法；字幕始终保持原文">
@@ -154,14 +161,14 @@
 
       <div class="custom-pause hidden" id="customPauseBox">
         <label for="customPauseInput">自定义停顿时长（秒）</label>
-        <input type="number" id="customPauseInput" min="0.2" max="5" step="0.1" value="1.5" />
+        <input type="number" id="customPauseInput" min="0" max="5" step="0.1" value="1.5" />
         <button class="btn btn-primary btn-sm" id="customPauseConfirm" type="button">插入</button>
         <button class="btn btn-ghost btn-sm" id="customPauseCancel" type="button">取消</button>
-        <span class="hint-inline">可填 0.2 ~ 5.0</span>
+        <span class="hint-inline">可填 0 ~ 5.0（填 0 即 [不停顿]）</span>
       </div>
 
       <textarea id="textArea" class="editor" spellcheck="false"
-        placeholder="可直接在此输入或粘贴中文内容，或拖入上方 Word / PPT / PDF 文档……&#10;&#10;长段落会整段连贯合成，不会被逗号切碎；开启「自动按内容停顿」后，标题、段落、列表之间会自动留出节奏。&#10;&#10;停顿标记支持 [停顿 1秒]、[pause]、[break]、[pause 1.5s]、[break=2s]、<break time=&quot;1s&quot;/> 等写法，不会被当作文字朗读。&#10;角色与语气支持 [声音:云健]、[女声]、[默认声音]、[语速 0.85x]、[语气:沉稳]、[强调]重点[/强调]，同样不会被朗读。"></textarea>
+        placeholder="可直接在此输入或粘贴中文内容，或拖入上方 Word / PPT / PDF 文档……&#10;&#10;长段落会整段连贯合成，不会被逗号切碎；开启「自动按内容停顿」后，标题、段落、列表之间会自动留出节奏。&#10;&#10;停顿标记支持 [停顿 1秒]、[pause]、[break]、[pause 1.5s]、[break=2s]、<break time=&quot;1s&quot;/> 等写法，不会被当作文字朗读。&#10;连读支持 [不停顿]（点状）、[连读]一车间、二车间[/连读]（包裹）、[nopause]、[停顿 0秒]，句中弱标点只从朗读中移除，字幕标点完整保留。&#10;角色与语气支持 [声音:云健]、[女声]、[默认声音]、[语速 0.85x]、[语气:沉稳]、[强调]重点[/强调]，同样不会被朗读。"></textarea>
 
       <div class="statsbar">
         <span class="stat"><b id="statChars">0</b> 有效中文字</span>
@@ -722,6 +729,6 @@
   </div>
 </div>
 
-<script src="app.js"></script>
+<script src="/app.js?v=2.3.1"></script>
 </body>
 </html>

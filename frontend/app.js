@@ -18,6 +18,16 @@
     '|<\\s*(break|pause)\\b([^<>]*?)\\s*/?\\s*>',
     'gi'
   );
+  /* V2.4：「不停顿 / 连读」点状与包裹起止标签，严格整词匹配防误伤 */
+  const NO_PAUSE_WORDS_JS = '不停顿|无缝|不换气|nopause|no[\\s_\\-]*pause|no[\\s_\\-]*break|连读|flow';
+  const NO_PAUSE_TOKEN_RE = new RegExp(
+    '[' + '\\[［【（(' + ']\\s*\\/?\\s*(?:' + NO_PAUSE_WORDS_JS + ')\\s*[\\]］】）)]',
+    'gi'
+  );
+  const FLOW_WORDS_JS = '连读|不停顿|nopause|no[\\s_\\-]*pause|no[\\s_\\-]*break|flow';
+  const FLOW_OPEN_SRC_JS = '[\\[［【（(]\\s*(?:' + FLOW_WORDS_JS + ')\\s*[\\]］】）)]';
+  const FLOW_CLOSE_SRC_JS = '[\\[［【（(]\\s*\\/\\s*(?:' + FLOW_WORDS_JS + ')\\s*[\\]］】）)]';
+
   const SSML_TIME_RE = new RegExp('time\\s*[=:]\\s*["\']?\\s*(\\d+(?:\\.\\d+)?)\\s*(' + PAUSE_UNIT + ')?', 'i');
   const DEFAULT_TAG_PAUSE_MS = { pause: 800, break: 1000, silence: 1000, short: 400, long: 1500, zh: 800 };
   const MANUAL_PAUSE_MIN_MS = 100;
@@ -41,6 +51,8 @@
     let ms;
     if (value !== undefined && value !== null && value !== '') {
       const num = parseFloat(value);
+      // 显式 0 秒就是「不停顿」，不得抬升为 100ms
+      if (num === 0) return 0;
       const low = unit.toLowerCase();
       if (low === 'ms' || low === '毫秒') ms = num;
       else if (low) ms = num * 1000;
@@ -64,7 +76,21 @@
     const re = new RegExp(PAUSE_TOKEN_RE.source, 'gi');
     let m;
     while ((m = re.exec(text)) !== null) {
-      out.push({ token: m[0], ms: parsePauseTokenMs(m[0]) });
+      const ms = parsePauseTokenMs(m[0]);
+      // 0 秒 / 不停顿 / 连读标签不是正停顿，不参与手动停顿统计
+      if (ms > 0) out.push({ token: m[0], ms });
+    }
+    return out;
+  }
+
+  function findNoPauseTokens(text) {
+    const out = [];
+    const re = new RegExp(NO_PAUSE_TOKEN_RE.source, 'gi');
+    let m;
+    while ((m = re.exec(text)) !== null) out.push(m[0]);
+    const pauseRe = new RegExp(PAUSE_TOKEN_RE.source, 'gi');
+    while ((m = pauseRe.exec(text)) !== null) {
+      if (parsePauseTokenMs(m[0]) === 0) out.push(m[0]);
     }
     return out;
   }
@@ -107,7 +133,7 @@
   );
 
   const COMBINED_TAG_RE = new RegExp(
-    '(?:' + PAUSE_TOKEN_RE.source + ')|(?:' + DIRECTIVE_RE.source + ')',
+    '(?:' + NO_PAUSE_TOKEN_RE.source + ')|(?:' + PAUSE_TOKEN_RE.source + ')|(?:' + DIRECTIVE_RE.source + ')',
     'gi'
   );
 
@@ -191,6 +217,10 @@
       running: false,
     },
     lastInsertPos: 0,
+    lastSelStart: 0,
+    lastSelEnd: 0,
+    editorTouched: false,
+    customPauseRange: null,
     // 桌面版
     desktop: null,
     desktopReady: false,
@@ -746,20 +776,56 @@
     const raw = textArea.value || '';
     const cleaned = stripControlTags(raw);
     const chars = cleaned.replace(/\s/g, '').length;
-    const lines = cleaned.split(/\n+/).filter((l) => l.trim());
+    const rawLines = raw.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    const lines = rawLines.map((l) => stripControlTags(l).trim()).filter(Boolean);
     const paragraphs = lines.length;
-    const manualPauses = findPauseTokens(raw).length;
+    const manualPauseItems = findPauseTokens(raw);
+    const manualPauses = manualPauseItems.length;
     const { headingCount, listCount } = classifyLines(lines);
 
     const p = state.fineDirty ? state.finePause : (PRESET_PAUSE[state.preset] || PRESET_PAUSE.standard);
     let autoMs = 0;
-    if ($('#autoPauseToggle').checked && paragraphs > 0) {
-      const bodyParagraphs = Math.max(0, paragraphs - headingCount - listCount);
-      autoMs += headingCount * p.heading * 1000;
-      autoMs += listCount * p.list * 1000;
-      autoMs += bodyParagraphs * p.paragraph * 1000;
+    if ($('#autoPauseToggle').checked && rawLines.length > 1) {
+      const pointNoPauseTailRe = new RegExp('(?:' + NO_PAUSE_TOKEN_RE.source + ')\\s*$', 'i');
+      const flowCloseTailRe = new RegExp(FLOW_CLOSE_SRC_JS + '\\s*$', 'i');
+      const pauseTailRe = new RegExp('(?:' + PAUSE_TOKEN_RE.source + ')\\s*$', 'i');
+      const flowOpenRe = new RegExp(FLOW_OPEN_SRC_JS, 'gi');
+      const flowCloseRe = new RegExp(FLOW_CLOSE_SRC_JS, 'gi');
+      let inFlow = false;
+      const hasAnyFlowClose = flowCloseRe.test(raw);
+      for (let i = 0; i < rawLines.length - 1; i++) {
+        const line = rawLines[i];
+        const nextLine = rawLines[i + 1];
+        if (hasAnyFlowClose) {
+          flowOpenRe.lastIndex = 0;
+          flowCloseRe.lastIndex = 0;
+          const opens = (line.match(flowOpenRe) || []).length;
+          const closes = (line.match(flowCloseRe) || []).length;
+          if (opens > closes) inFlow = true;
+          else if (closes >= opens && inFlow) inFlow = false;
+        }
+        if (inFlow) continue;
+        // 本行以手动停顿或点状 [不停顿]/[停顿 0秒] 收尾（排除成对 [/连读] 闭合）
+        const isFlowCloseTail = hasAnyFlowClose && flowCloseTailRe.test(line);
+        if (!isFlowCloseTail && (pointNoPauseTailRe.test(line) || pauseTailRe.test(line))) continue;
+        // 下一行以点状 [不停顿]/[停顿 0秒] 开头（排除成对 [连读] 开始）
+        const nextPauseHead = nextLine.match(new RegExp('^\\s*(?:' + PAUSE_TOKEN_RE.source + ')', 'i'));
+        const nextNoPauseHead = nextLine.match(new RegExp('^\\s*(?:' + NO_PAUSE_TOKEN_RE.source + ')', 'i'));
+        const nextFlowOpenHead = hasAnyFlowClose && new RegExp('^\\s*' + FLOW_OPEN_SRC_JS, 'i').test(nextLine);
+        if ((nextPauseHead && parsePauseTokenMs(nextPauseHead[0]) === 0) || (nextNoPauseHead && !nextFlowOpenHead)) {
+          continue;
+        }
+        const body = stripControlTags(line).trim();
+        if (!body) continue;
+        if (LIST_RE.some((re) => re.test(body))) autoMs += p.list * 1000;
+        else if (body.replace(/\s/g, '').length <= 35 && !/[。！？!?]$/.test(body) && HEADING_RE.some((re) => re.test(body))) {
+          autoMs += p.heading * 1000;
+        } else {
+          autoMs += p.paragraph * 1000;
+        }
+      }
     }
-    const manualMs = findPauseTokens(raw).reduce((sum, item) => sum + item.ms, 0);
+    const manualMs = manualPauseItems.reduce((sum, item) => sum + item.ms, 0);
 
     const speechSeconds = chars / 4.6 / state.rate;
     const totalSeconds = speechSeconds + (autoMs + manualMs) / 1000;
@@ -791,9 +857,24 @@
     }, 120);
   }
 
-  textArea.addEventListener('input', updateStats);
-  textArea.addEventListener('click', () => { state.lastInsertPos = textArea.selectionStart || 0; });
-  textArea.addEventListener('keyup', () => { state.lastInsertPos = textArea.selectionStart || 0; });
+  function syncTextAreaSelection() {
+    state.editorTouched = true;
+    if (typeof textArea.selectionStart === 'number') {
+      state.lastSelStart = textArea.selectionStart;
+      state.lastSelEnd = typeof textArea.selectionEnd === 'number'
+        ? textArea.selectionEnd
+        : textArea.selectionStart;
+      state.lastInsertPos = state.lastSelEnd;
+    }
+    if (typeof updateNoPauseButtonState === 'function') updateNoPauseButtonState();
+  }
+
+  textArea.addEventListener('focus', syncTextAreaSelection);
+  textArea.addEventListener('input', () => { syncTextAreaSelection(); updateStats(); });
+  textArea.addEventListener('click', syncTextAreaSelection);
+  textArea.addEventListener('keyup', syncTextAreaSelection);
+  textArea.addEventListener('mouseup', syncTextAreaSelection);
+  textArea.addEventListener('select', syncTextAreaSelection);
   $('#autoPauseToggle').addEventListener('change', updateStats);
 
   /* ---------------- 智能清洗 ---------------- */
@@ -858,79 +939,331 @@
     }
   });
 
-  /* ---------------- 光标插入 ---------------- */
-  function insertAtCursor(snippet) {
-    const start = typeof textArea.selectionStart === 'number'
-      ? textArea.selectionStart
-      : state.lastInsertPos;
-    const end = typeof textArea.selectionEnd === 'number' ? textArea.selectionEnd : start;
-    const value = textArea.value || '';
+  /* ---------------- 光标插入与选区替换（保留 Ctrl+Z 撤销栈） ---------------- */
+  function getEditorRange() {
+    const len = (textArea.value || '').length;
+    if (document.activeElement === textArea && typeof textArea.selectionStart === 'number') {
+      const s = Math.max(0, Math.min(len, textArea.selectionStart));
+      const e = Math.max(s, Math.min(len, textArea.selectionEnd));
+      return { start: s, end: e };
+    }
+    const s = Math.max(0, Math.min(len, typeof textArea.selectionStart === 'number' ? textArea.selectionStart : state.lastSelStart));
+    const e = Math.max(s, Math.min(len, typeof textArea.selectionEnd === 'number' ? textArea.selectionEnd : state.lastSelEnd));
+    return { start: s, end: e };
+  }
 
-    let prefix = '';
-    if (start > 0 && !/\s/.test(value[start - 1]) && value[start - 1] !== '\n') prefix = ' ';
-    const insert = prefix + snippet + ' ';
-    textArea.value = value.slice(0, start) + insert + value.slice(end);
-    const pos = start + insert.length;
+  /** 替换 textArea[from..to] 并保留浏览器原生 Ctrl+Z 撤销历史。 */
+  function replaceEditorRange(from, to, replacement, nextSelStart, nextSelEnd) {
+    const value = textArea.value || '';
+    const s = Math.max(0, Math.min(value.length, from));
+    const e = Math.max(s, Math.min(value.length, to));
     textArea.focus();
-    textArea.setSelectionRange(pos, pos);
-    state.lastInsertPos = pos;
+    textArea.setSelectionRange(s, e);
+    let usedExec = false;
+    try {
+      usedExec = document.execCommand('insertText', false, replacement);
+    } catch (err) {
+      usedExec = false;
+    }
+    if (!usedExec) {
+      textArea.value = value.slice(0, s) + replacement + value.slice(e);
+      textArea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const newLen = (textArea.value || '').length;
+    const ns = Math.max(0, Math.min(newLen, typeof nextSelStart === 'number' ? nextSelStart : s + replacement.length));
+    const ne = Math.max(ns, Math.min(newLen, typeof nextSelEnd === 'number' ? nextSelEnd : ns));
+    textArea.setSelectionRange(ns, ne);
+    state.lastSelStart = ns;
+    state.lastSelEnd = ne;
+    state.lastInsertPos = ne;
+    state.editorTouched = true;
     updateStats();
+    if (typeof updateSelectionButton === 'function') updateSelectionButton();
+    if (typeof updateNoPauseButtonState === 'function') updateNoPauseButtonState();
+  }
+
+  /** 根据当前选区实时更新「🔗 不停顿」按钮文案与高亮状态，让操作零猜测。 */
+  function updateNoPauseButtonState() {
+    const btn = $('#noPauseBtn');
+    if (!btn) return;
+    const value = textArea.value || '';
+    const { start, end } = getEditorRange();
+    btn.classList.remove('is-active');
+    if (end <= start) {
+      btn.textContent = '🔗 不停顿';
+      btn.title = '在光标处插入 [不停顿]（紧邻停顿标签时自动替换）';
+      return;
+    }
+    const sel = value.slice(start, end);
+    if (isSinglePauseTag(sel)) {
+      btn.textContent = '🔗 改为不停顿';
+      btn.classList.add('is-active');
+      btn.title = '将选中的停顿标签直接替换为 [不停顿]';
+      return;
+    }
+    if (isSingleNoPauseTag(sel)) {
+      btn.textContent = '✕ 移除不停顿';
+      btn.classList.add('is-active');
+      btn.title = '移除选中的 [不停顿] 标签';
+      return;
+    }
+    const wrapped = sel.match(new RegExp('^\\s*(' + FLOW_OPEN_SRC_JS + ')([\\s\\S]*?)(' + FLOW_CLOSE_SRC_JS + ')\\s*$', 'i'));
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const outerWrapped =
+      new RegExp('(' + FLOW_OPEN_SRC_JS + ')\\s*$', 'i').test(before) &&
+      new RegExp('^\\s*(' + FLOW_CLOSE_SRC_JS + ')', 'i').test(after);
+    if (wrapped || outerWrapped) {
+      btn.textContent = '✕ 取消连读';
+      btn.classList.add('is-active');
+      btn.title = '取消当前选中区域的 [连读]...[/连读] 包裹';
+      return;
+    }
+    btn.textContent = '🔗 设为连读';
+    btn.title = '将选中文字包裹为 [连读]...[/连读]，一口气连贯朗读';
+  }
+
+  /** 防止用户刚导入文档还没点文本框就直接点按钮，把标签误插到文章第 0 个字。 */
+  function ensureEditorPosition(range) {
+    const value = textArea.value || '';
+    if (!value.trim()) return true;
+    if (!state.editorTouched && range.start === 0 && range.end === 0) {
+      toast('请先在下方文本中点击要插入的位置，或框选一段文字', true);
+      textArea.focus();
+      return false;
+    }
+    return true;
+  }
+
+  /** 仅匹配整个字符串为单个停顿/不停顿标签（不含多余正文）。 */
+  function isSinglePauseTag(str) {
+    const t = (str || '').trim();
+    if (!t) return false;
+    const re = new RegExp('^(?:' + PAUSE_TOKEN_RE.source + ')$', 'i');
+    return re.test(t);
+  }
+
+  function isSingleNoPauseTag(str) {
+    const t = (str || '').trim();
+    if (!t) return false;
+    const re = new RegExp('^(?:' + NO_PAUSE_TOKEN_RE.source + ')$', 'i');
+    return re.test(t) || (isSinglePauseTag(t) && parsePauseTokenMs(t) === 0);
+  }
+
+  /** 查找紧邻 pos 左侧或右侧的指定正则标签，返回 { start, end } 或 null。 */
+  function findAdjacentTag(value, pos, tokenSource) {
+    const before = value.slice(0, pos);
+    const leftRe = new RegExp('(?:' + tokenSource + ')[ \\t]*$', 'i');
+    const lm = before.match(leftRe);
+    if (lm) return { start: pos - lm[0].length, end: pos };
+    const after = value.slice(pos);
+    const rightRe = new RegExp('^[ \\t]*(?:' + tokenSource + ')', 'i');
+    const rm = after.match(rightRe);
+    if (rm) return { start: pos, end: pos + rm[0].length };
+    return null;
+  }
+
+  function insertAtCursor(snippet) {
+    const { start, end } = getEditorRange();
+    // 若选中了普通文字，插到选区末尾而非误删用户正文
+    const pos = end > start ? end : start;
+    replaceEditorRange(pos, pos, snippet, pos + snippet.length, pos + snippet.length);
+  }
+
+  /** 插入正时长停顿标签：不误删选中正文；选中或紧邻旧停顿/不停顿标签时直接替换。 */
+  function insertPauseTag(snippet, forcedRange) {
+    const value = textArea.value || '';
+    const range = forcedRange || getEditorRange();
+    if (!forcedRange && !ensureEditorPosition(range)) return;
+    const { start, end } = range;
+    if (end > start) {
+      const sel = value.slice(start, end);
+      if (isSinglePauseTag(sel) || isSingleNoPauseTag(sel)) {
+        replaceEditorRange(start, end, snippet, start + snippet.length, start + snippet.length);
+        toast(`已替换为 ${snippet}`);
+        return;
+      }
+      // 选中了普通文字：插到选中文字末尾，绝不删除正文
+      const adj = findAdjacentTag(value, end, NO_PAUSE_TOKEN_RE.source);
+      if (adj) {
+        replaceEditorRange(adj.start, adj.end, snippet, adj.start + snippet.length, adj.start + snippet.length);
+        toast(`已将紧邻不停顿替换为 ${snippet}`);
+      } else {
+        replaceEditorRange(end, end, snippet, end + snippet.length, end + snippet.length);
+        toast(`已在选中文字末尾插入 ${snippet}`);
+      }
+      return;
+    }
+    // 未选中：若光标紧邻 [不停顿]，直接替换为新的停顿标签避免互相打架
+    const adjNoPause = findAdjacentTag(value, start, NO_PAUSE_TOKEN_RE.source);
+    if (adjNoPause) {
+      replaceEditorRange(adjNoPause.start, adjNoPause.end, snippet, adjNoPause.start + snippet.length, adjNoPause.start + snippet.length);
+      toast(`已替换为 ${snippet}`);
+      return;
+    }
+    replaceEditorRange(start, start, snippet, start + snippet.length, start + snippet.length);
+    toast(`已插入 ${snippet}`);
   }
 
   /** 用包裹标签包住当前选中文字；没选中就插一对空标签。 */
   function wrapSelection(open, close) {
-    const start = textArea.selectionStart || 0;
-    const end = textArea.selectionEnd || 0;
+    const { start, end } = getEditorRange();
     const value = textArea.value || '';
     if (end > start) {
       const sel = value.slice(start, end);
-      textArea.value = value.slice(0, start) + open + sel + close + value.slice(end);
-      const pos = start + open.length + sel.length + close.length;
-      textArea.focus();
-      textArea.setSelectionRange(pos, pos);
-      state.lastInsertPos = pos;
+      replaceEditorRange(
+        start,
+        end,
+        open + sel + close,
+        start + open.length + sel.length + close.length,
+        start + open.length + sel.length + close.length
+      );
     } else {
-      insertAtCursor(open + close);
-      const pos = textArea.selectionStart - close.length - 1;
-      textArea.setSelectionRange(pos, pos);
+      const innerPos = start + open.length;
+      replaceEditorRange(start, start, open + close, innerPos, innerPos);
     }
-    updateStats();
   }
 
   function pauseLabel(sec) {
     const value = Number(sec);
+    if (value === 0) return '[不停顿]';
     const text = Number.isInteger(value) ? String(value) : String(value).replace(/0+$/, '').replace(/\.$/, '');
     return `[停顿 ${text}秒]`;
   }
 
   $$('[data-pause]').forEach((btn) => {
+    btn.addEventListener('mousedown', (ev) => ev.preventDefault());
     btn.addEventListener('click', () => {
-      insertAtCursor(pauseLabel(btn.dataset.pause));
+      insertPauseTag(pauseLabel(btn.dataset.pause));
     });
   });
 
+  /* ---------------- 🔗 不停顿 / 连读 ---------------- */
+  function toggleNoPause() {
+    const range = getEditorRange();
+    if (!ensureEditorPosition(range)) return;
+    const { start, end } = range;
+    const value = textArea.value || '';
+    if (end <= start) {
+      // 光标紧邻已有 [停顿 X秒] 时，直接替换成 [不停顿]，避免叠成 [停顿 1秒][不停顿]
+      const adjPause = findAdjacentTag(value, start, PAUSE_TOKEN_RE.source);
+      if (adjPause) {
+        const tag = '[不停顿]';
+        replaceEditorRange(adjPause.start, adjPause.end, tag, adjPause.start + tag.length, adjPause.start + tag.length);
+        toast('已将此处停顿改为 [不停顿]');
+        return;
+      }
+      // 光标紧邻已有 [不停顿] 时，不再重复叠加
+      const adjNoPause = findAdjacentTag(value, start, NO_PAUSE_TOKEN_RE.source);
+      if (adjNoPause) {
+        toast('此处已经是 [不停顿] 了');
+        textArea.focus();
+        textArea.setSelectionRange(adjNoPause.end, adjNoPause.end);
+        return;
+      }
+      const tag = '[不停顿]';
+      replaceEditorRange(start, start, tag, start + tag.length, start + tag.length);
+      toast('已插入 [不停顿]');
+      return;
+    }
+
+    const sel = value.slice(start, end);
+
+    // 选中的本身就是单个停顿标签（例如 [停顿 1秒] / [pause]）：直接替换为 [不停顿]
+    if (isSinglePauseTag(sel)) {
+      const tag = '[不停顿]';
+      replaceEditorRange(start, end, tag, start + tag.length, start + tag.length);
+      toast('已将选中停顿改为 [不停顿]');
+      return;
+    }
+
+    // 选中的本身就是单个 [不停顿] 标签：点击移除该标签
+    if (isSingleNoPauseTag(sel)) {
+      replaceEditorRange(start, end, '', start, start);
+      toast('已移除 [不停顿]');
+      return;
+    }
+
+    // 选中区域本身就是一对连读标签：一键拆掉外层标签，精确选中拆出的正文
+    const wrapped = sel.match(new RegExp('^\\s*(' + FLOW_OPEN_SRC_JS + ')([\\s\\S]*?)(' + FLOW_CLOSE_SRC_JS + ')\\s*$', 'i'));
+    if (wrapped) {
+      const inner = wrapped[2];
+      replaceEditorRange(start, end, inner, start, start + inner.length);
+      toast('已取消连读包裹');
+      return;
+    }
+
+    // 选区外侧紧贴一对连读标签：取消包裹，精确保持选中原正文
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const openMatch = before.match(new RegExp('(' + FLOW_OPEN_SRC_JS + ')\\s*$', 'i'));
+    const closeMatch = after.match(new RegExp('^\\s*(' + FLOW_CLOSE_SRC_JS + ')', 'i'));
+    if (openMatch && closeMatch) {
+      const openStart = start - openMatch[0].length;
+      const closeEnd = end + closeMatch[0].length;
+      replaceEditorRange(openStart, closeEnd, sel, openStart, openStart + sel.length);
+      toast('已取消连读包裹');
+      return;
+    }
+
+    // 普通选区：先清除选区内已有的停顿/不停顿冲突标签，再包裹为 [连读]...[/连读]
+    const cleanSel = sel
+      .replace(new RegExp(PAUSE_TOKEN_RE.source, 'gi'), '')
+      .replace(new RegExp(NO_PAUSE_TOKEN_RE.source, 'gi'), '');
+    const openTag = '[连读]';
+    const closeTag = '[/连读]';
+    const innerStart = start + openTag.length;
+    const innerEnd = innerStart + cleanSel.length;
+    replaceEditorRange(start, end, openTag + cleanSel + closeTag, innerStart, innerEnd);
+    toast('已将选中内容设为 [连读]，再次点击可取消');
+  }
+
+  const noPauseBtn = $('#noPauseBtn');
+  if (noPauseBtn) {
+    noPauseBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
+    noPauseBtn.addEventListener('click', toggleNoPause);
+  }
+
   const customPauseBox = $('#customPauseBox');
+  $('#customPauseBtn').addEventListener('mousedown', (ev) => ev.preventDefault());
   $('#customPauseBtn').addEventListener('click', () => {
+    const opening = customPauseBox.classList.contains('hidden');
+    if (opening) {
+      state.customPauseRange = getEditorRange();
+    }
     customPauseBox.classList.toggle('hidden');
     if (!customPauseBox.classList.contains('hidden')) {
       $('#customPauseInput').focus();
       $('#customPauseInput').select();
     }
   });
-  $('#customPauseCancel').addEventListener('click', () => customPauseBox.classList.add('hidden'));
+  $('#customPauseCancel').addEventListener('click', () => {
+    customPauseBox.classList.add('hidden');
+    state.customPauseRange = null;
+  });
   $('#customPauseConfirm').addEventListener('click', applyCustomPause);
   $('#customPauseInput').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); applyCustomPause(); }
-    if (ev.key === 'Escape') customPauseBox.classList.add('hidden');
+    if (ev.key === 'Escape') { customPauseBox.classList.add('hidden'); state.customPauseRange = null; }
   });
 
   function applyCustomPause() {
     let value = parseFloat($('#customPauseInput').value);
     if (!isFinite(value)) value = 1.5;
-    value = Math.min(5, Math.max(0.2, value));
+    value = value <= 0 ? 0 : Math.min(5, Math.max(0.1, value));
     $('#customPauseInput').value = value;
-    insertAtCursor(pauseLabel(value));
+    const savedRange = state.customPauseRange;
+    state.customPauseRange = null;
     customPauseBox.classList.add('hidden');
+    if (value === 0) {
+      if (savedRange) {
+        textArea.focus();
+        textArea.setSelectionRange(savedRange.start, savedRange.end);
+      }
+      toggleNoPause();
+    } else {
+      insertPauseTag(pauseLabel(value), savedRange);
+    }
   }
 
   /* ---------------- 🎭 切换角色 ---------------- */
@@ -2005,7 +2338,7 @@
     previewBtn.disabled = !ok;
     $('#selectionCount').textContent = ok ? `(${info.chars}字)` : '';
     previewBtn.title = ok
-      ? `试听选中的 ${info.chars} 个字（Ctrl+Shift+P），自动继承前文角色与语气`
+      ? `试听选中的 ${info.chars} 个字（Ctrl+Shift+P），自动继承前文角色与语气，支持 [不停顿]/[连读]`
       : '选中一段文字可快速试听（Ctrl+Shift+P）';
   }
 
@@ -2614,16 +2947,25 @@
 
   function highlightAiTags(text) {
     const safe = escapeHtml(text || '');
-    return safe.replace(
-      /(\[(?:停顿|pause|break|silence)[^\]]*\]|\[(?:声音|语气|语速|音量|音高)[^\]]*\]|\[\/?(?:强调|轻柔)\]|\[恢复默认\]|<\s*(?:break|pause)\b[^<>]*\/?\s*>)/gi,
-      (tag) => {
-        let cls = 'ai-tag-tone';
-        if (/停顿|pause|break|silence/i.test(tag)) cls = 'ai-tag-pause';
-        else if (/声音|voice/i.test(tag)) cls = 'ai-tag-voice';
-        else if (/强调|轻柔/i.test(tag)) cls = 'ai-tag-emphasis';
-        return `<span class="${cls}">${tag}</span>`;
-      }
+    const tagRe = new RegExp(
+      '(' + NO_PAUSE_TOKEN_RE.source +
+      '|\\[(?:停顿|pause|break|silence)[^\\]]*\\]' +
+      '|\\[(?:声音|语气|语速|音量|音高)[^\\]]*\\]' +
+      '|\\[\\/?(?:强调|轻声)\\]' +
+      '|\\[恢复默认\\]' +
+      '|&lt;\\s*(?:break|pause)\\b[^&]*?\\/?\\s*&gt;)',
+      'gi'
     );
+    const noPauseRe = new RegExp(NO_PAUSE_WORDS_JS, 'i');
+    return safe.replace(tagRe, (tag) => {
+      let cls = 'ai-tag-tone';
+      if (noPauseRe.test(tag) || /(?:停顿|pause|break)\s*[:：=]?\s*0(?:\.0+)?\s*(?:秒钟|秒|ms|毫秒|s)?\b/i.test(tag)) {
+        cls = 'ai-tag-nopause';
+      } else if (/停顿|pause|break|silence/i.test(tag)) cls = 'ai-tag-pause';
+      else if (/声音|voice/i.test(tag)) cls = 'ai-tag-voice';
+      else if (/强调|轻声/i.test(tag)) cls = 'ai-tag-emphasis';
+      return `<span class="${cls}">${tag}</span>`;
+    });
   }
 
   function renderAiResult(text) {

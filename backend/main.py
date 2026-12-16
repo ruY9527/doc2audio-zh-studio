@@ -534,23 +534,36 @@ def _safe_child(base: Path, filename: str) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 # 页面
 # ---------------------------------------------------------------------------
+_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     page = config.FRONTEND_DIR / "index.html"
     if not page.exists():
         return HTMLResponse("<h1>前端页面缺失</h1>", status_code=500)
-    return HTMLResponse(page.read_text(encoding="utf-8"))
+    return HTMLResponse(page.read_text(encoding="utf-8"), headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/styles.css")
 async def styles() -> FileResponse:
-    return FileResponse(config.FRONTEND_DIR / "styles.css", media_type="text/css")
+    return FileResponse(
+        config.FRONTEND_DIR / "styles.css",
+        media_type="text/css",
+        headers=_NO_CACHE_HEADERS,
+    )
 
 
 @app.get("/app.js")
 async def app_js() -> FileResponse:
     return FileResponse(
-        config.FRONTEND_DIR / "app.js", media_type="application/javascript; charset=utf-8"
+        config.FRONTEND_DIR / "app.js",
+        media_type="application/javascript; charset=utf-8",
+        headers=_NO_CACHE_HEADERS,
     )
 
 
@@ -903,7 +916,7 @@ async def preview_selection(payload: PreviewSelectionRequest):
 
     segments = build_segments(
         selected,
-        auto_pause=False,
+        auto_pause=payload.auto_pause,
         pause_profile=profile,
         parse_dialogue_prefix=payload.parse_dialogue_prefix,
         initial_context=ctx,

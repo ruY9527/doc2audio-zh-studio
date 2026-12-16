@@ -283,6 +283,10 @@ def build_track(
     句子级事件（``start_ms`` / ``end_ms`` / ``text``），供字幕模块使用；
     ``collect_chapters=True`` 时额外统计 ``stats["chapters"]``（一级标题的
     起止毫秒），供 M4B 章节书签使用。默认与 V1.0 行为完全一致。
+
+    V2.4：若上一 speech 块标记 ``tight_join=True`` 且下一块紧邻 speech，
+    接缝处改用 8ms 静音保留 + 8ms 交叉淡化，并从全局 ``cursor_ms`` 中精确
+    扣除重叠时长，保证后续字幕依然毫秒级对齐。
     """
     AudioSegment = _audio_segment_cls()
     combined = None
@@ -294,6 +298,7 @@ def build_track(
     seg_cursor: Dict[int, Tuple[int, int]] = {}
     chapters: List[Dict[str, Any]] = []
     chapter_cursor: Optional[Dict[str, Any]] = None
+    prev_piece_ms = 0  # 上一段语音裁剪后的长度，用于约束 crossfade 不超过较短块一半
 
     def open_chapter(mark: Segment, start_ms: int) -> None:
         nonlocal chapter_cursor
@@ -314,10 +319,12 @@ def build_track(
 
     for idx, seg in enumerate(segments):
         seg_start_cursor = cursor_ms
+        crossfade_ms = 0
         if seg.type == "pause":
             piece = make_silence(seg.duration_ms)
             pause_count += 1
             actual_ms = int(len(piece))
+            prev_piece_ms = 0
         else:
             source = audio_paths.get(idx)
             if source is None:
@@ -325,16 +332,53 @@ def build_track(
             path = Path(source) if not hasattr(source, "path") else Path(source.path)
             if not path.exists():
                 continue
+
+            # V2.4 Tight Join：上一块标了 tight_join 且下一块紧邻 speech 时，
+            # 首尾只保留极短余韵，并用短交叉淡化消除接缝停顿与爆音。
+            tight_from_prev = bool(
+                idx > 0
+                and segments[idx - 1].type == "speech"
+                and getattr(segments[idx - 1], "tight_join", False)
+            )
+            tight_to_next = bool(
+                getattr(seg, "tight_join", False)
+                and idx + 1 < len(segments)
+                and segments[idx + 1].type == "speech"
+            )
+            keep_head = (
+                config.TIGHT_JOIN_KEEP_MS if tight_from_prev else config.TRIM_KEEP_HEAD_MS
+            )
+            keep_tail = (
+                config.TIGHT_JOIN_KEEP_MS if tight_to_next else config.TRIM_KEEP_TAIL_MS
+            )
             piece = _normalize(load_audio(path))
-            piece, head_cut, trimmed_ms = trim_segment(piece)
+            piece, head_cut, trimmed_ms = trim_segment(
+                piece, keep_head_ms=keep_head, keep_tail_ms=keep_tail
+            )
             if len(piece) == 0:
                 continue
             fade = min(config.FADE_MS, max(1, len(piece) // 4))
-            piece = piece.fade_in(fade).fade_out(fade)
+            # 紧接侧取消普通的 12ms 淡入/淡出，避免与 crossfade 叠加出凹陷
+            if tight_from_prev and tight_to_next:
+                pass  # 连续紧接块：首尾都交给 crossfade，不再做常规淡变
+            elif tight_from_prev:
+                piece = piece.fade_out(fade)
+            elif tight_to_next:
+                piece = piece.fade_in(fade)
+            else:
+                piece = piece.fade_in(fade).fade_out(fade)
+            if tight_from_prev and combined is not None and prev_piece_ms > 0:
+                crossfade_ms = min(
+                    config.TIGHT_JOIN_CROSSFADE_MS,
+                    len(piece) // 2,
+                    prev_piece_ms // 2,
+                )
             speech_count += 1
             actual_ms = trimmed_ms or int(len(piece))
 
             if collect_timing:
+                # crossfade 让本块音频提前 crossfade_ms 开始，字幕游标同步前移
+                event_cursor = cursor_ms - crossfade_ms
                 for offset, duration, text in _sentence_events(source):
                     start = max(0, offset - head_cut)
                     end = start + duration
@@ -345,15 +389,21 @@ def build_track(
                         end = min(actual_ms, start + 1)
                     timeline.append(
                         {
-                            "start_ms": cursor_ms + start,
-                            "end_ms": cursor_ms + end,
+                            "start_ms": event_cursor + start,
+                            "end_ms": event_cursor + end,
                             "text": text,
                         }
                     )
 
-        combined = piece if combined is None else combined + piece
-        cursor_ms += actual_ms
+        if crossfade_ms > 0:
+            combined = combined.append(piece, crossfade=crossfade_ms)
+            cursor_ms += actual_ms - crossfade_ms
+            seg_start_cursor -= crossfade_ms
+        else:
+            combined = piece if combined is None else combined + piece
+            cursor_ms += actual_ms
         if seg.type == "speech":
+            prev_piece_ms = int(len(piece))
             seg_cursor[idx] = (seg_start_cursor, cursor_ms)
             if collect_chapters and actual_ms > 0:
                 key = (int(getattr(seg, "chapter_index", 0) or 0), str(getattr(seg, "chapter_title", "") or ""))

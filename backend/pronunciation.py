@@ -151,12 +151,13 @@ def apply_to_segments(segments: Iterable[Any], rules: Sequence[PronunciationRule
     for seg in segments:
         if getattr(seg, "type", "") != "speech":
             continue
-        tts = apply_pronunciation_dict(seg.text or "", rules)
-        if tts != seg.text:
-            seg.tts_text = tts
+        # V2.4：`tts_text` 可能已被「不停顿 / 连读」清洗过，词典必须在其上叠加，
+        # 绝不能用原文覆盖回去，否则句中标点又会念出停顿。
+        base = getattr(seg, "tts_text", "") or seg.text or ""
+        tts = apply_pronunciation_dict(base, rules)
+        if tts != base:
             changed += 1
-        else:
-            seg.tts_text = ""
+        seg.tts_text = tts if tts != seg.text else ("" if base == seg.text else base)
     return changed
 
 
