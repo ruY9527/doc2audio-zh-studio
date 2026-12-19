@@ -619,3 +619,46 @@ class TestV23ReleaseWiring:
         for name in ("ai_rewrite", "pptx_video", "m4b_audiobook"):
             assert body["features"][name] is True
         assert "m4b" in body["features"]["export_formats"]
+
+
+class TestBugfixRegressions:
+    def test_empty_pronunciation_dict_does_not_resurrect_defaults(self, tmp_path, monkeypatch):
+        from backend.pronunciation import PronunciationManager
+
+        monkeypatch.setattr(config, "PRONUNCIATION_FILE", tmp_path / "pron.json")
+        mgr = PronunciationManager()
+        mgr._write([])
+        assert mgr.list(force=True) == []
+
+    def test_ai_fidelity_supports_no_pause_and_soft_tags(self):
+        original = "你好，世界。欢迎大家。"
+        rewritten = "[声音:晓晓]你好，[不停顿]世界。[连读][轻声]欢迎大家。[/轻声][/连读]"
+        assert ai_rewriter.fidelity_ok(original, rewritten) is True
+
+    def test_delete_history_removes_video_file(self, tmp_path, monkeypatch):
+        from backend import task_manager
+
+        monkeypatch.setattr(config, "VIDEO_DIR", tmp_path / "videos")
+        monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path / "outputs")
+        monkeypatch.setattr(config, "SUBTITLE_DIR", tmp_path / "subs")
+        monkeypatch.setattr(config, "ARCHIVE_DIR", tmp_path / "archives")
+        monkeypatch.setattr(config, "HISTORY_FILE", tmp_path / "history.json")
+        config.VIDEO_DIR.mkdir(parents=True, exist_ok=True)
+        mp4 = config.VIDEO_DIR / "demo.mp4"
+        mp4.write_bytes(b"fake mp4")
+        task_manager.add_history({"id": "vid1", "media_type": "video", "video_filename": "demo.mp4"})
+        assert task_manager.delete_history("vid1") is True
+        assert not mp4.exists()
+
+    def test_pronunciation_import_respects_case_sensitive(self, tmp_path, monkeypatch):
+        import json
+        from backend.pronunciation import PronunciationManager
+
+        monkeypatch.setattr(config, "PRONUNCIATION_FILE", tmp_path / "pron.json")
+        mgr = PronunciationManager()
+        mgr._write([])
+        payload = json.dumps([
+            {"source": "GMP", "replacement": "G M P", "case_sensitive": True},
+            {"source": "gmp", "replacement": "小写", "case_sensitive": True},
+        ])
+        assert mgr.import_rules(payload, fmt="json") == 2

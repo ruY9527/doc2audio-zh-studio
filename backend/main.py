@@ -1143,10 +1143,12 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
     if voice_id not in config.VOICE_MAP:
         raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
 
+    profile = _resolve_pause_profile(payload)
     stats = text_stats(
         text,
         rate=payload.rate,
         auto_pause=payload.auto_pause,
+        pause_profile=profile,
         parse_dialogue_prefix=payload.parse_dialogue_prefix,
     )
     if stats["speech_chars"] == 0:
@@ -1154,7 +1156,6 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
     if stats["estimated_seconds"] > 3 * 3600:
         raise HTTPException(status_code=400, detail="文本过长（预计超过 3 小时），请分段合成。")
 
-    profile = _resolve_pause_profile(payload)
     filename = sanitize_filename(payload.filename or "")
     if not filename:
         filename = default_filename(text)
@@ -1545,6 +1546,7 @@ async def batch_start(payload: BatchStartRequest) -> Dict[str, Any]:
             text,
             rate=payload.rate,
             auto_pause=payload.auto_pause,
+            pause_profile=profile,
             parse_dialogue_prefix=payload.parse_dialogue_prefix,
         )
         if stats["speech_chars"] == 0:

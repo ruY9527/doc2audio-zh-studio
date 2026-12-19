@@ -50,7 +50,7 @@ def fetch_latest_release(
             request = Request(
                 config.GITHUB_RELEASES_API,
                 headers={
-                    "User-Agent": "Doc2Audio-Studio/2.3.0 (check-update)",
+                    "User-Agent": f"Doc2Audio-Studio/{config.VERSION} (check-update)",
                     "Accept": "application/vnd.github+json",
                 },
             )

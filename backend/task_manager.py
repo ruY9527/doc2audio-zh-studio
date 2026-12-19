@@ -198,6 +198,9 @@ def _delete_record_files(record: Dict[str, Any]) -> None:
     for name in filenames:
         _unlink(config.OUTPUT_DIR / Path(name).name)
 
+    if record.get("video_filename"):
+        _unlink(config.VIDEO_DIR / Path(str(record["video_filename"])).name)
+
     if record.get("zip_filename"):
         _unlink(config.ARCHIVE_DIR / Path(str(record["zip_filename"])).name)
 

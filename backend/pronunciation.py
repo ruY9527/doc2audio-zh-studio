@@ -187,7 +187,7 @@ class PronunciationManager:
         if not isinstance(raw_rules, list):
             return default_rules()
         rules = [r for r in (PronunciationRule.from_dict(x) for x in raw_rules) if r]
-        return rules or default_rules()
+        return rules
 
     def _write(self, rules: Sequence[PronunciationRule]) -> None:
         path = self.path
@@ -267,10 +267,13 @@ class PronunciationManager:
 
         with self._lock:
             rules = self._read()
-            seen = {(r.source.lower(), r.case_sensitive) for r in rules}
+            seen = {
+                (r.source if r.case_sensitive else r.source.lower(), r.case_sensitive)
+                for r in rules
+            }
             added = 0
             for rule in incoming:
-                key = (rule.source.lower(), rule.case_sensitive)
+                key = (rule.source if rule.case_sensitive else rule.source.lower(), rule.case_sensitive)
                 if key in seen:
                     continue
                 rule.id = new_rule_id()

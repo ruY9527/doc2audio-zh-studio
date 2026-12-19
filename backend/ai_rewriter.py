@@ -178,10 +178,12 @@ CONTROL_TAG_PATTERNS: List[re.Pattern] = [
 
 
 def strip_control_tags(text: str) -> str:
-    """去掉合法指令标签，保留标签包裹的正文。"""
-    result = str(text or "")
-    for pattern in CONTROL_TAG_PATTERNS:
-        result = pattern.sub("", result)
+    """去掉全部项目原生指令标签（含 V2.4 不停顿/连读），复用 text_processor 单一真源。"""
+    from .text_processor import strip_control_tags as _canonical_strip
+
+    result = _canonical_strip(str(text or ""))
+    # 兼容个别 LLM 误写的旧别名（如 [轻柔]）
+    result = re.sub(r"\[\s*/?\s*(?:轻柔|emphasis|soft)\s*\]", "", result, flags=re.IGNORECASE)
     return result
 
 

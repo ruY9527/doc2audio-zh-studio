@@ -1531,7 +1531,17 @@
       ? result.audio_url
       : (result.audio_url || `/api/audio/${encodeURIComponent(result.audio_filename)}`);
 
+    const videoPlayer = $('#videoPlayer');
+    if (videoPlayer) {
+      try { videoPlayer.pause(); } catch (e) { /* ignore */ }
+      videoPlayer.classList.add('hidden');
+      videoPlayer.removeAttribute('src');
+    }
+    const srtBtn = $('#srtDownloadBtn');
+    if (srtBtn) srtBtn.classList.add('hidden');
+
     const player = $('#player');
+    player.classList.remove('hidden');
     player.src = audioSrc + '?t=' + Date.now();
     player.playbackRate = 1;
     $('#playerArea').classList.remove('hidden');
@@ -2373,7 +2383,7 @@
           rate: state.rate,
           preset: state.preset,
           pause_profile: profile,
-          auto_pause: false,
+          auto_pause: $('#autoPauseToggle').checked,
           parse_dialogue_prefix: $('#dialogueToggle').checked,
           use_pronunciation_dict: $('#pronEnabledToggle').checked,
         }),
@@ -3204,8 +3214,11 @@
     const srtBtn = $('#srtDownloadBtn');
     if (result.srt_url && result.srt_filename) {
       srtBtn.classList.remove('hidden');
-      srtBtn.href = `${result.srt_url}?download=1`;
+      const srtDlUrl = `${result.srt_url}?download=1`;
+      srtBtn.href = srtDlUrl;
       srtBtn.setAttribute('download', result.srt_filename);
+      srtBtn.dataset.saveUrl = srtDlUrl;
+      srtBtn.dataset.saveName = result.srt_filename;
     } else {
       srtBtn.classList.add('hidden');
     }

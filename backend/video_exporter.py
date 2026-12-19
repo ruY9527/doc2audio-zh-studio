@@ -671,6 +671,7 @@ async def synthesize_pptx_video(
                 gap = make_silence(opts["slide_pause_ms"])
                 voice_parts.append(gap)
                 cursor_ms += opts["slide_pause_ms"]
+                speech_total += opts["slide_pause_ms"]
                 # 翻页停顿属于当前页的展示时长，画面与人声必须一起停住
                 slide_durations[-1] += opts["slide_pause_ms"]
 
@@ -715,6 +716,8 @@ async def synthesize_pptx_video(
 
         stem = sanitize_filename(filename or source_name or "PPT讲解视频") or "PPT讲解视频"
         stem = Path(stem).stem
+        video_name = _unique_video_name(f"{stem}.mp4")
+        output_stem = Path(video_name).stem
         srt_path: Optional[Path] = None
         srt_filename = ""
         if opts["subtitle_mode"] != "none" and events:
@@ -726,13 +729,13 @@ async def synthesize_pptx_video(
             lines = subtitle_generator.spread_lines(lines, intro_ms + speech_total)
             if lines:
                 srt_text = subtitle_generator.to_srt(lines)
-                srt_filename = f"{stem}.srt"
+                srt_filename = f"{output_stem}.srt"
+                config.SUBTITLE_DIR.mkdir(parents=True, exist_ok=True)
                 (config.SUBTITLE_DIR / srt_filename).write_text(srt_text, encoding="utf-8")
                 srt_path = work_dir / "subs.srt"
                 srt_path.write_text(srt_text, encoding="utf-8")
 
         _update_state(state, status=STAGE_MERGING, progress=92, message="正在编码 MP4…")
-        video_name = _unique_video_name(f"{stem}.mp4")
         dest = config.VIDEO_DIR / video_name
         await loop.run_in_executor(
             None,
