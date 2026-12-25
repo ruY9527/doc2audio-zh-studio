@@ -35,7 +35,8 @@ window.ROADMAP = {
         { title: "历史记录搜索与类型筛选", desc: "关键词防抖搜索、音频/视频/M4B 筛选胶囊与格式码率徽标", version: "v2.4" },
         { title: "字幕精校工作台 v2", desc: "行内 ±0.1s 微调、整体偏移、查找替换、撤销/重做与音字分离细粒度对齐", version: "v2.5" },
         { title: "快捷指令栏与语法诊断", desc: "一键插入/包裹常用标签，实时检测未闭合标签并点击定位", version: "v2.5" },
-        { title: "PPT 逐页讲稿编辑与字幕样式预设", desc: "上传后直接改字免重传 PPT，3 套烧录字幕样式与短页转场钳制", version: "v2.5" }
+        { title: "PPT 逐页讲稿编辑与字幕样式预设", desc: "上传后直接改字免重传 PPT，3 套烧录字幕样式与短页转场钳制", version: "v2.5" },
+        { title: "可插拔多语音引擎与声音克隆", desc: "抽象 Edge / OpenAI 兼容 / 本地 HTTP（IndexTTS / CosyVoice）插件层与干声克隆库", version: "v3.0" }
       ]
     },
     {
@@ -52,12 +53,7 @@ window.ROADMAP = {
       emoji: "💡",
       hint: "方向认可，但还没排期",
       status: "next",
-      items: [
-        {
-          title: "可插拔本地离线引擎",
-          desc: "接入 IndexTTS / CosyVoice / Qwen3-TTS，支持音色克隆与完全离线"
-        }
-      ]
+      items: []
     }
   ]
 };

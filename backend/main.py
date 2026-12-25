@@ -569,6 +569,15 @@ async def app_js() -> FileResponse:
     )
 
 
+@app.get("/engines.js")
+async def engines_js() -> FileResponse:
+    return FileResponse(
+        config.FRONTEND_DIR / "engines.js",
+        media_type="application/javascript; charset=utf-8",
+        headers=_NO_CACHE_HEADERS,
+    )
+
+
 @app.get("/favicon.ico")
 async def favicon() -> Response:
     icon = config.ASSETS_DIR / "app.ico"
@@ -2037,6 +2046,104 @@ async def desktop_reveal_file(payload: Dict[str, Any]) -> Dict[str, Any]:
         "path": str(resolved),
         "platform": platform_id,
     }
+
+
+# ---------------------------------------------------------------------------
+# V3.0：可插拔语音引擎与真人声音克隆库
+# ---------------------------------------------------------------------------
+class EngineActiveRequest(BaseModel):
+    engine_id: str = "edge"
+
+
+@app.get("/api/engines")
+async def engines_list() -> Dict[str, Any]:
+    from .engines import engine_registry
+
+    return engine_registry.list_public()
+
+
+@app.post("/api/engines/active")
+async def engines_set_active(payload: EngineActiveRequest) -> Dict[str, Any]:
+    from .engines import engine_registry, set_active_engine
+
+    try:
+        set_active_engine(payload.engine_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return engine_registry.list_public()
+
+
+@app.post("/api/engines/{engine_id}/config")
+async def engines_update_config(engine_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from .engines import engine_registry, update_engine_config
+
+    try:
+        updated = update_engine_config(engine_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"engine_id": engine_id, "config": updated, "state": engine_registry.list_public()}
+
+
+@app.post("/api/engines/{engine_id}/health")
+async def engines_health(engine_id: str) -> Dict[str, Any]:
+    from .engines import engine_registry, load_engine_settings
+
+    engine = engine_registry.get(engine_id)
+    if engine is None:
+        raise HTTPException(status_code=404, detail=f"未知的语音引擎：{engine_id}")
+    cfg = load_engine_settings()["engines"].get(engine_id, {})
+    return await engine.health_check(cfg)
+
+
+@app.get("/api/cloned-voices")
+async def cloned_voices_list() -> Dict[str, Any]:
+    from .voice_cloning import voice_cloning_manager
+
+    voices = voice_cloning_manager.list_dicts()
+    return {"voices": voices, "total": len(voices)}
+
+
+@app.post("/api/cloned-voices")
+async def cloned_voices_create(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    gender: str = Form(default="neutral"),
+    prompt_text: str = Form(default=""),
+) -> Dict[str, Any]:
+    from .voice_cloning import VoiceCloneError, voice_cloning_manager
+
+    data = await file.read()
+    try:
+        voice = await asyncio.to_thread(
+            voice_cloning_manager.create,
+            name=name,
+            filename=file.filename or "sample.wav",
+            data=data,
+            gender=gender,
+            prompt_text=prompt_text,
+        )
+    except VoiceCloneError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"voice": voice}
+
+
+@app.delete("/api/cloned-voices/{voice_id}")
+async def cloned_voices_delete(voice_id: str) -> Dict[str, Any]:
+    from .voice_cloning import voice_cloning_manager
+
+    if not voice_cloning_manager.delete(voice_id):
+        raise HTTPException(status_code=404, detail="克隆声音不存在。")
+    return {"deleted": True, "id": voice_id}
+
+
+@app.get("/api/cloned-voices/{voice_id}/sample")
+async def cloned_voices_sample(request: Request, voice_id: str):
+    from .voice_cloning import voice_cloning_manager
+
+    path = voice_cloning_manager.sample_path(voice_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="参考干声文件不存在。")
+    return _stream_file(request, path, download=False, download_name=path.name)
 
 
 # ---------------------------------------------------------------------------

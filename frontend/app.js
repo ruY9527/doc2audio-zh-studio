@@ -2886,7 +2886,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '2.5.0',
+      app_version: '3.0.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -4025,7 +4025,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v2.5';
+      $('#versionBadge').textContent = 'v3.0';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -4033,11 +4033,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '2.5'} 桌面版` : `v${info.app_version || '2.5'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '3.0'} 桌面版` : `v${info.app_version || '3.0'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.5.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.0.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;

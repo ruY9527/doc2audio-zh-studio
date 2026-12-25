@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>中文语音工坊 · Doc2Audio</title>
-<link rel="stylesheet" href="/styles.css?v=2.5.0" />
+<link rel="stylesheet" href="/styles.css?v=3.0.0" />
 </head>
 <body>
 <header class="topbar">
@@ -15,7 +15,7 @@
       </svg>
     </div>
     <div class="brand-text">
-      <h1>中文语音工坊 · Doc2Audio<span class="version-badge" id="versionBadge">v2.5</span></h1>
+      <h1>中文语音工坊 · Doc2Audio<span class="version-badge" id="versionBadge">v3.0</span></h1>
       <p>文档与文本转流畅中文音频</p>
     </div>
   </div>
@@ -26,6 +26,9 @@
   </nav>
 
   <div class="topbar-right">
+    <button class="btn btn-ghost btn-sm" id="enginePillBtn" type="button" title="切换语音引擎与管理真人声音克隆库">
+      <span id="enginePillLabel">⚙ Edge 神经语音</span>
+    </button>
     <div class="status-pill" id="statusPill" title="语音服务状态">
       <span class="dot" id="statusDot"></span>
       <span id="statusText">正在检测…</span>
@@ -799,6 +802,40 @@
   </div>
 </div>
 
-<script src="/app.js?v=2.5.0"></script>
+<!-- V3.0：可插拔语音引擎与声音克隆中心 -->
+<div class="mask hidden" id="engineMask"></div>
+<div class="modal engine-modal hidden" id="engineModal" role="dialog" aria-modal="true" aria-label="语音引擎与声音克隆设置">
+  <div class="modal-head">
+    <h2>语音引擎与声音克隆中心</h2>
+    <button class="icon-btn" id="closeEngineModal" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body engine-modal-body">
+    <div class="engine-notice hidden" id="engineNotice"></div>
+    <div class="engine-layout">
+      <div class="engine-list" id="engineList"></div>
+      <div class="engine-detail" id="engineDetail"></div>
+    </div>
+    <div class="clone-section">
+      <h3>🎙 克隆声音库（参考干声自动转码为 24kHz 单声道 WAV）</h3>
+      <form class="clone-form" id="cloneUploadForm">
+        <input type="text" id="cloneNameInput" placeholder="声音名称（如：王总讲解音）" required />
+        <select id="cloneGenderSelect">
+          <option value="neutral">克隆</option>
+          <option value="male">男声</option>
+          <option value="female">女声</option>
+        </select>
+        <input type="text" id="clonePromptInput" placeholder="参考干声对应文字（可选）" />
+        <input type="file" id="cloneFileInput" accept=".wav,.mp3,.m4a" required />
+        <button class="btn btn-primary btn-sm" type="submit">上传添加</button>
+      </form>
+      <div class="cloned-list" id="clonedVoicesList"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js?v=3.0.0"></script>
+<script src="/engines.js?v=3.0.0" defer></script>
 </body>
 </html>

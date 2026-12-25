@@ -20,11 +20,44 @@
  * ========================================================================== */
 window.RELEASES = [
   {
+    version: "3.0.0",
+    date: "2026-12-25",
+    title: "架构升级重大版：可插拔多语音引擎、本地离线接入与真人声音克隆",
+    type: "major",
+    tag: "Latest",
+    summary:
+      "打破对单一在线 Edge TTS 的绑定，引入零重依赖的 backend/engines/ 插件层与真人参考干声克隆工作台。上层切段、停顿/连读、音字分离、字幕精校、BGM 闪避、PPTX 视频与 M4B 章节书签 100% 自动复用。",
+    items: [
+      {
+        type: "feature",
+        text: "新增可插拔 TTS 引擎层（backend/engines/）：内置 Edge 神经语音、OpenAI /v1/audio/speech 兼容引擎（Kokoro / Qwen3-TTS 等）与本地开源 HTTP 适配器（IndexTTS / CosyVoice / 自定义 JSON）。"
+      },
+      {
+        type: "feature",
+        text: "新增 engine_settings.json 原子持久化与 API Key 严格脱敏，支持 /api/engines 列表、切换、配置与连通性延迟探测。"
+      },
+      {
+        type: "feature",
+        text: "无原生时间戳的本地/兼容引擎自动按实测音频时长切句对齐，确保字幕与 PPT 讲解视频照常同步。"
+      },
+      {
+        type: "feature",
+        text: "新增真人声音克隆库（backend/voice_cloning.py）：上传 6~15 秒 .wav/.mp3/.m4a 干声自动经内置 ffmpeg 归一化为 24kHz 单声道 WAV，支持在线试听与删除。"
+      },
+      {
+        type: "feature",
+        text: "前端新增独立零构建模块 engines.js、顶栏引擎状态胶囊与「语音引擎与声音克隆中心」弹窗，桌面包保持轻盈零膨胀。"
+      }
+    ],
+    notes: [
+      "100% 向后兼容 V1.0 ~ V2.5：默认激活 Edge 神经语音，旧工作流零配置零回退。"
+    ]
+  },
+  {
     version: "2.5.0",
     date: "2026-12-25",
     title: "工作流效率与成片质量打磨版：字幕精校 v2、快捷指令栏与 PPT 逐页讲稿编辑",
     type: "feature",
-    tag: "Latest",
     summary:
       "聚焦从文稿编排、字幕精校到 PPT 视频成片的高频创作链路：升级字幕时间戳微调/全局偏移/批量替换/撤销重做、新增编辑器快捷标签栏与实时语法诊断、支持视频字幕样式预设与逐页讲稿直接改字，并支持历史参数一键复用。",
     items: [

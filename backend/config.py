@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "2.5.0"
+VERSION = "3.0.0"
 APP_VERSION = VERSION
 
 
@@ -149,6 +149,14 @@ HISTORY_FILE = DATA_DIR / "history.json"
 AI_SETTINGS_FILE = DATA_DIR / "ai_settings.json"
 VIDEO_DIR = DATA_DIR / "videos"
 
+# V3.0：可插拔语音引擎配置与真人干声克隆库
+ENGINE_SETTINGS_FILE = DATA_DIR / "engine_settings.json"
+CLONED_VOICES_DIR = DATA_DIR / "cloned_voices"
+CLONED_VOICES_INDEX_FILE = CLONED_VOICES_DIR / "index.json"
+CLONED_VOICE_ALLOWED_EXTENSIONS = {".wav", ".mp3", ".m4a"}
+CLONED_VOICE_MAX_BYTES = 15 * 1024 * 1024
+DEFAULT_TTS_ENGINE = "edge"
+
 # V2.1：读音词典、本地 BGM 曲库、场景预设
 PRONUNCIATION_FILE = DATA_DIR / "pronunciation_dict.json"
 BGM_DIR = DATA_DIR / "bgm"
@@ -165,6 +173,7 @@ for _p in (
     LOGS_DIR,
     BGM_DIR,
     VIDEO_DIR,
+    CLONED_VOICES_DIR,
     HISTORY_FILE.parent,
 ):
     try:
