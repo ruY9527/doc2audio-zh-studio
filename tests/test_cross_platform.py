@@ -489,14 +489,14 @@ class TestContainerAndCiConfig:
             with open(ROOT / name, encoding="utf-8") as fh:
                 data = yaml.safe_load(fh)
             assert isinstance(data, dict), name
-        compose = yaml.safe_load(open(ROOT / "docker-compose.yml", encoding="utf-8"))
+        with open(ROOT / "docker-compose.yml", encoding="utf-8") as fh:
+            compose = yaml.safe_load(fh)
         assert "doc2audio" in compose["services"]
 
     def test_release_workflow_has_three_platform_jobs(self):
         yaml = pytest.importorskip("yaml", reason="需要 PyYAML")
-        workflow = yaml.safe_load(
-            open(ROOT / ".github/workflows/release.yml", encoding="utf-8")
-        )
+        with open(ROOT / ".github/workflows/release.yml", encoding="utf-8") as fh:
+            workflow = yaml.safe_load(fh)
         jobs = workflow["jobs"]
         for job in ("build-windows", "build-macos", "build-linux", "publish-release"):
             assert job in jobs, f"release.yml 缺少 {job}"
@@ -614,12 +614,12 @@ class TestDocsAndFrontend:
         html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
         for token in ('id="heroDownloadLabel"', 'id="heroDlSwitch"', 'id="dlTabs"'):
             assert token in html, f"docs/index.html 缺少 {token}"
-        assert "v2.3.0" in html
+        assert "v2.4.0" in html
 
     def test_releases_latest_is_230(self):
         text = (ROOT / "docs" / "data" / "releases.js").read_text(encoding="utf-8")
-        assert text.index('version: "2.3.0"') < text.index('version: "2.2.0"')
-        first_block = text.split('version: "2.3.0"', 1)[1].split("version: \"2.2.0\"", 1)[0]
+        assert text.index('version: "2.4.0"') < text.index('version: "2.3.0"') < text.index('version: "2.2.0"')
+        first_block = text.split('version: "2.4.0"', 1)[1].split('version: "2.3.0"', 1)[0]
         assert 'tag: "Latest"' in first_block
 
     def test_roadmap_moves_cross_platform_to_done(self):

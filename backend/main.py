@@ -350,6 +350,7 @@ class VideoSynthesizeRequest(BaseModel):
     source_name: str = ""
     bgm: Optional[Dict[str, Any]] = None
     loudnorm: bool = False
+    use_pronunciation_dict: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -1272,20 +1273,25 @@ async def video_synthesize(payload: VideoSynthesizeRequest) -> Dict[str, Any]:
     session = video_exporter.get_session(payload.pptx_session_id)
     if session is None:
         raise HTTPException(status_code=400, detail="PPT 会话不存在或已过期，请重新上传。")
+    voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
+    if voice_id not in config.VOICE_MAP:
+        raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
+    profile = _resolve_pause_profile(payload)
     state = task_manager.create()
     asyncio.create_task(
         video_exporter.synthesize_pptx_video(
             state,
             session_id=payload.pptx_session_id,
             options=payload.options,
-            voice_id=payload.voice_id,
+            voice_id=voice_id,
             rate=payload.rate,
             auto_pause=payload.auto_pause,
-            pause_profile=payload.pause_profile,
+            pause_profile=profile,
             filename=payload.filename or Path(session.get("filename") or "讲解视频").stem,
             source_name=payload.source_name or session.get("filename", ""),
             bgm=payload.bgm,
             loudnorm=payload.loudnorm,
+            use_pronunciation_dict=payload.use_pronunciation_dict,
         )
     )
     return {
@@ -1314,9 +1320,99 @@ async def audio_file(request: Request, filename: str, download: int = Query(defa
     return _stream_file(request, path, download=bool(download), download_name=Path(filename).name)
 
 
+class SubtitleSaveRequest(BaseModel):
+    lines: List[Dict[str, Any]] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
-# 字幕下载
+# 字幕下载 / 在线编辑（V2.4）
 # ---------------------------------------------------------------------------
+@app.get("/api/subtitles/{filename}/lines")
+async def subtitle_lines(filename: str) -> Dict[str, Any]:
+    """解析 SRT / VTT 字幕文件为结构化时间轴数组，供前端在线微调。"""
+    name = Path(filename).name
+    if name != filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="非法字幕文件名。")
+    fmt = Path(name).suffix.lower().lstrip(".")
+    if fmt not in {"srt", "vtt"}:
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持解析 .srt / .vtt 字幕文件进行在线编辑。",
+        )
+    path = _safe_child(config.SUBTITLE_DIR, name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="字幕文件不存在。")
+    content = path.read_text(encoding="utf-8")
+    parsed = subtitle_generator.parse_subtitle_text(content)
+    return {
+        "filename": name,
+        "lines": [line.to_dict() for line in parsed],
+        "count": len(parsed),
+    }
+
+
+@app.put("/api/subtitles/{filename}")
+async def subtitle_save(filename: str, payload: SubtitleSaveRequest) -> Dict[str, Any]:
+    """保存前端编辑后的字幕时间轴，并原子同步重写同 stem 的全部已存在格式。"""
+    name = Path(filename).name
+    if name != filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="非法字幕文件名。")
+    fmt = Path(name).suffix.lower().lstrip(".")
+    if fmt not in {"srt", "vtt", "lrc"}:
+        raise HTTPException(status_code=400, detail="仅支持 .srt / .lrc / .vtt 字幕文件。")
+    target = _safe_child(config.SUBTITLE_DIR, name)
+    if target is None:
+        raise HTTPException(status_code=404, detail="字幕文件不存在。")
+
+    if not isinstance(payload.lines, list):
+        raise HTTPException(status_code=400, detail="lines 必须是数组。")
+
+    cleaned: List[subtitle_generator.SubtitleLine] = []
+    for raw in payload.lines:
+        if not isinstance(raw, dict):
+            continue
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start_ms = max(0, int(round(float(raw.get("start_ms", 0)))))
+            end_ms = max(0, int(round(float(raw.get("end_ms", start_ms + config.SUBTITLE_MIN_DURATION_MS)))))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HTTPException(status_code=400, detail=f"时间戳格式无效：{exc}") from exc
+        if end_ms <= start_ms:
+            end_ms = start_ms + config.SUBTITLE_MIN_DURATION_MS
+        cleaned.append(
+            subtitle_generator.SubtitleLine(
+                start_ms=start_ms,
+                end_ms=end_ms,
+                text=text,
+            )
+        )
+
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="至少需要保留一条有效字幕。")
+
+    normalized = subtitle_generator.normalize_lines(cleaned)
+    stem = target.stem
+    updated_files: Dict[str, str] = {}
+
+    for ext, formatter in subtitle_generator.FORMATTERS.items():
+        candidate = _safe_child(config.SUBTITLE_DIR, f"{stem}.{ext}")
+        if candidate is None or not candidate.exists():
+            continue
+        rendered = formatter(normalized, title=stem) if ext == "lrc" else formatter(normalized)
+        subtitle_generator.atomic_write_text(candidate, rendered)
+        updated_files[ext] = candidate.name
+
+    return {
+        "saved": True,
+        "filename": name,
+        "updated_files": updated_files,
+        "lines": [line.to_dict() for line in normalized],
+        "count": len(normalized),
+    }
+
+
 @app.get("/api/subtitles/{filename}")
 async def subtitle_file(
     request: Request,
@@ -1583,7 +1679,7 @@ async def batch_start(payload: BatchStartRequest) -> Dict[str, Any]:
             "cover_path": _decode_cover_data_url(payload.cover_data_url),
         },
     )
-    asyncio.create_task(batch_manager.run(batch))
+    asyncio.create_task(batch_manager.run(batch, target_item_id=item_id))
     return batch.to_dict()
 
 
@@ -1616,7 +1712,7 @@ async def batch_retry(batch_id: str, item_id: str) -> Dict[str, Any]:
     item = batch_manager.retry(batch_id, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="该文件不在当前批量任务中。")
-    asyncio.create_task(batch_manager.run(batch))
+    asyncio.create_task(batch_manager.run(batch, target_item_id=item_id))
     return {"retried": True, "batch": batch.to_dict()}
 
 
@@ -1624,15 +1720,61 @@ async def batch_retry(batch_id: str, item_id: str) -> Dict[str, Any]:
 # 历史记录
 # ---------------------------------------------------------------------------
 @app.get("/api/history")
-async def history_list() -> Dict[str, Any]:
+async def history_list(
+    q: str = Query(default="", description="按标题/源文件名/播音员/文件名模糊搜索"),
+    media_type: str = Query(default="all", description="筛选类型：all|audio|video|m4b"),
+) -> Dict[str, Any]:
     records = load_history()
+    keyword = (q or "").strip().lower()
+    mtype = (media_type or "all").strip().lower()
+    if mtype not in {"all", "audio", "video", "m4b"}:
+        mtype = "all"
+
     slim = []
     for rec in records:
+        rec_format = str(rec.get("export_format") or "").lower()
+        rec_audio = str(rec.get("audio_filename") or "").lower()
+        rec_video = str(rec.get("video_filename") or "").lower()
+        rec_type = str(rec.get("type") or rec.get("media_type") or "").lower()
+
+        is_video = bool(rec_video) or rec_type == "video"
+        is_m4b = (not is_video) and (rec_format == "m4b" or rec_audio.endswith(".m4b"))
+
+        if mtype == "video" and not is_video:
+            continue
+        if mtype == "m4b" and not is_m4b:
+            continue
+        if mtype == "audio" and (is_video or is_m4b):
+            continue
+
+        if keyword:
+            haystack = " ".join(
+                str(rec.get(k) or "")
+                for k in (
+                    "title",
+                    "source_name",
+                    "voice_name",
+                    "voice_id",
+                    "audio_filename",
+                    "video_filename",
+                    "export_format",
+                )
+            ).lower()
+            if keyword not in haystack:
+                continue
+
         item = dict(rec)
         # 列表不返回全文，避免响应过大
         item.pop("text", None)
         slim.append(item)
-    return {"records": slim, "total": len(slim), "limit": config.HISTORY_LIMIT}
+    return {
+        "records": slim,
+        "total": len(slim),
+        "all_total": len(records),
+        "limit": config.HISTORY_LIMIT,
+        "q": q,
+        "media_type": mtype,
+    }
 
 
 @app.get("/api/history/{record_id}")

@@ -29,7 +29,10 @@ window.ROADMAP = {
         { title: "三端自动发布与官网智能下载", desc: "Actions 并行构建三端 Release，官网按访客系统自动推荐下载", version: "v2.2" },
         { title: "AI 一键润色为口播稿", desc: "书面转口播 / 双人播客 / 精华速听 / 无损标节奏，流式改写与彩色 Diff 对比", version: "v2.3" },
         { title: "PPT 一键讲解视频 (.mp4)", desc: "逐页配音、BGM 与烧录字幕，720p/1080p 一键出片并支持自定义幻灯片图片", version: "v2.3" },
-        { title: "更多专业格式导出 (.wav/.m4b)", desc: "WAV 无损与带真实章节书签、封面流的标准 M4B 有声书", version: "v2.3" }
+        { title: "更多专业格式导出 (.wav/.m4b)", desc: "WAV 无损与带真实章节书签、封面流的标准 M4B 有声书", version: "v2.3" },
+        { title: "可视化指令高亮编辑器", desc: "停顿、连读、角色、语气与强调标签彩色徽标显示，保留原生输入法与 Ctrl+Z", version: "v2.4" },
+        { title: "字幕在线微调与点击跳转试听", desc: "点击时间戳跳到音频/视频对应位置，改字/拆分/合并后三格式同步落盘", version: "v2.4" },
+        { title: "历史记录搜索与类型筛选", desc: "关键词防抖搜索、音频/视频/M4B 筛选胶囊与格式码率徽标", version: "v2.4" }
       ]
     },
     {

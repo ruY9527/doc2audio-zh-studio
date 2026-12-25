@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import config, subtitle_generator
-from .audio_merger import build_track, duration_ms, export_audio, mix_with_bgm
+from .audio_merger import build_track, duration_ms, export_audio, mix_with_bgm, normalize_loudness
 from .bgm import bgm_manager
 from .pronunciation import apply_to_segments, pronunciation_manager
 from .text_processor import (
@@ -471,17 +471,19 @@ async def render_single_track(
     fmt = config.normalize_export_format(export_format)
     # M4B 需要一级标题的毫秒级边界：整条音轨仍一次合成，仅给片段打章节标记。
     if fmt == "m4b" and not chapter_title:
-        chapter_blocks = split_chapters(text)
+        chapter_blocks = [b for b in split_chapters(text) if b.index > 0]
         if chapter_blocks:
-            by_title = {b.title: b.index for b in chapter_blocks}
             current_index = 0
             current_title = ""
+            next_idx = 0
             for seg in segments:
                 bare = strip_control_tags(seg.text).strip() if seg.type == "speech" else ""
-                hit = next((title for title in by_title if bare == title or bare.startswith(title)), None)
-                if hit:
-                    current_index = by_title[hit]
-                    current_title = hit
+                if next_idx < len(chapter_blocks):
+                    cand = chapter_blocks[next_idx]
+                    if bare and (bare == cand.title or (seg.role == "heading" and bare.startswith(cand.title))):
+                        current_index = cand.index
+                        current_title = cand.title
+                        next_idx += 1
                 seg.chapter_index = current_index
                 seg.chapter_title = current_title
 
@@ -553,6 +555,7 @@ async def render_single_track(
     bgm_cfg["loudnorm"] = bool(bgm_cfg["loudnorm"] or loudnorm)
     intro_ms = 0
     final_audio = audio
+    bgm_applied = False
     if bgm_cfg["enabled"] and bgm_cfg["bgm_id"]:
         bgm_path = bgm_manager.audio_path(bgm_cfg["bgm_id"])
         if bgm_path is None:
@@ -572,6 +575,13 @@ async def render_single_track(
             ),
         )
         intro_ms = bgm_cfg["intro_ms"]
+        bgm_applied = True
+    elif bgm_cfg["loudnorm"]:
+        report(90, "正在做响度均衡…")
+        final_audio = await loop.run_in_executor(
+            None,
+            lambda: normalize_loudness(audio, work_dir=work_dir),
+        )
 
     total_ms = duration_ms(final_audio)
     fmt = config.normalize_export_format(export_format)
@@ -636,7 +646,7 @@ async def render_single_track(
         "subtitles": subtitles,
         "subtitle_urls": subtitle_urls,
         "export_format": fmt,
-        "bgm_applied": intro_ms > 0 or bool(bgm_cfg["enabled"]),
+        "bgm_applied": bgm_applied,
     }
 
 
@@ -869,6 +879,8 @@ class TaskManager:
             self._update(state, status=STAGE_FAILED, message=msg)
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+            if cover_path is not None:
+                _unlink(Path(cover_path))
 
     @staticmethod
     def _unique_filename(requested: str) -> str:
@@ -937,6 +949,7 @@ class BatchTask:
     updated_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> Dict[str, Any]:
+        safe_params = {k: v for k, v in (self.params or {}).items() if k != "cover_path"}
         return {
             "batch_id": self.batch_id,
             "status": self.status,
@@ -950,7 +963,7 @@ class BatchTask:
             "zip_filename": self.zip_filename,
             "zip_url": f"/api/archives/{self.zip_filename}" if self.zip_filename else "",
             "created_at": self.created_at,
-            "params": self.params,
+            "params": safe_params,
         }
 
 
@@ -1011,16 +1024,23 @@ class BatchManager:
                 self._batches.pop(batch_id, None)
 
     # -- 执行 -------------------------------------------------------------
-    async def run(self, batch: BatchTask) -> None:
-        batch.status = "running"
-        batch.message = "正在处理批量队列…"
-        batch.updated_at = time.time()
-
-        pending = [i for i in batch.items if i.status in (ITEM_PENDING, ITEM_FAILED)]
-        if not pending:
-            batch.status = "done"
-            batch.progress = 100
+    async def run(self, batch: BatchTask, *, target_item_id: Optional[str] = None) -> None:
+        with self._lock:
+            if target_item_id is None and batch.status == "running":
+                return
+            batch.status = "running"
+            batch.message = "正在处理批量队列…"
             batch.updated_at = time.time()
+
+        if target_item_id is not None:
+            pending = [i for i in batch.items if i.item_id == target_item_id and i.status == ITEM_PENDING]
+        else:
+            pending = [i for i in batch.items if i.status in (ITEM_PENDING, ITEM_FAILED)]
+        if not pending:
+            if target_item_id is None:
+                batch.status = "done"
+                batch.progress = 100
+                batch.updated_at = time.time()
             return
 
         semaphore = asyncio.Semaphore(max(1, config.BATCH_CONCURRENCY))
@@ -1105,7 +1125,14 @@ class BatchManager:
                     shutil.rmtree(work_dir, ignore_errors=True)
                     refresh_progress()
 
-        await asyncio.gather(*(work(i) for i in batch.items if i.status in (ITEM_PENDING, ITEM_FAILED, ITEM_RUNNING)))
+        try:
+            await asyncio.gather(*(work(i) for i in pending))
+        finally:
+            if target_item_id is None:
+                cover = batch.params.get("cover_path")
+                if cover is not None:
+                    _unlink(Path(cover))
+                    batch.params["cover_path"] = None
 
         if batch.cancel_requested:
             batch.status = "cancelled"

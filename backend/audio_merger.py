@@ -733,6 +733,35 @@ def export_m4b(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def normalize_loudness(audio, *, work_dir: Optional[Path] = None) -> Any:
+    """无 BGM 场景下的独立响度标准化（-16 LUFS，无黑框）。"""
+    voice_ms = max(0, int(duration_ms(audio)))
+    if voice_ms <= 0:
+        return audio
+    work_dir = Path(work_dir or config.TMP_DIR)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    voice_wav = work_dir / "loudnorm_in.wav"
+    out_wav = work_dir / "loudnorm_out.wav"
+    export_wav(audio, voice_wav)
+    cmd = [
+        ensure_ffmpeg(),
+        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(voice_wav),
+        "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+        "-f", "wav", str(out_wav),
+    ]
+    proc = _run_bgm(cmd)
+    if proc.returncode != 0 or not out_wav.exists() or out_wav.stat().st_size == 0:
+        return audio
+    normalized = load_audio(out_wav)
+    if duration_ms(normalized) > voice_ms:
+        normalized = normalized[:voice_ms]
+    elif duration_ms(normalized) < voice_ms:
+        normalized = normalized + make_silence(voice_ms - duration_ms(normalized))
+    return normalized
+
+
 def mix_with_bgm(
     audio,
     bgm_path: Path,

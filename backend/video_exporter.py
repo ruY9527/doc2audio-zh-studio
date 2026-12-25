@@ -36,10 +36,12 @@ from .audio_merger import (
     load_audio,
     make_silence,
     mix_with_bgm,
+    normalize_loudness,
     run_hidden,
 )
 from .bgm import bgm_manager
 from .doc_parser import SlideScript, parse_pptx_slides
+from .pronunciation import apply_to_segments, pronunciation_manager
 from .task_manager import (
     STAGE_CANCELLED,
     STAGE_DONE,
@@ -571,6 +573,7 @@ async def synthesize_pptx_video(
     source_name: str = "",
     bgm: Optional[Dict[str, Any]] = None,
     loudnorm: bool = False,
+    use_pronunciation_dict: bool = True,
 ) -> Dict[str, Any]:
     """任务入口：产出 MP4 + 外挂 SRT，并写入历史记录。"""
     work_dir = config.TMP_DIR / f"video_task_{state.task_id}"
@@ -622,6 +625,8 @@ async def synthesize_pptx_video(
                     auto_pause=auto_pause,
                     pause_profile=pause_profile,
                 )
+                if use_pronunciation_dict:
+                    apply_to_segments(segments, pronunciation_manager.enabled())
                 merged = merge_segments_for_synthesis(segments)
                 speech_segments = [(i, s) for i, s in enumerate(merged) if s.type == "speech"]
                 jobs = [
@@ -640,6 +645,7 @@ async def synthesize_pptx_video(
                     voice_id,
                     work_dir / f"slide_{index:04d}",
                     rate=rate,
+                    cancel_check=lambda: state.cancel_requested,
                     collect_timing=True,
                 )
                 audio_paths = {
@@ -708,6 +714,12 @@ async def synthesize_pptx_video(
             if slide_durations:
                 slide_durations[0] += intro_ms
                 slide_durations[-1] += outro_ms
+        elif bgm_cfg["loudnorm"]:
+            _update_state(state, status=STAGE_MERGING, progress=78, message="正在做响度均衡…")
+            combined = await loop.run_in_executor(
+                None,
+                lambda: normalize_loudness(combined, work_dir=work_dir),
+            )
 
         check_cancel()
         total_ms = duration_ms(combined)

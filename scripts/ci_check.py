@@ -256,7 +256,7 @@ def _api() -> str:
     body = health.json()
     if body.get("ffmpeg", {}).get("ok") is not True:
         raise AssertionError("health 报告 ffmpeg 不可用")
-    if body.get("version") != "2.3.0":
+    if body.get("version") != "2.4.0":
         raise AssertionError(f"版本号异常：{body.get('version')}")
     for route in (
         "/api/pronunciation",

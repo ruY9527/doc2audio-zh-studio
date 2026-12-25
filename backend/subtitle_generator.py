@@ -353,3 +353,66 @@ def subtitle_path(filename: str, fmt: str) -> Optional[Path]:
     except ValueError:
         return None
     return path
+
+
+# ---------------------------------------------------------------------------
+# 解析（V2.4 字幕在线微调）
+# ---------------------------------------------------------------------------
+_TIMECODE_LINE_RE = re.compile(
+    r"^\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*"
+    r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})(?:\s.*)?$"
+)
+
+
+def _timecode_to_ms(hours: Optional[str], minutes: str, seconds: str, millis: str) -> int:
+    h = int(hours) if hours else 0
+    m = int(minutes)
+    s = int(seconds)
+    ms = int(millis.ljust(3, "0")[:3])
+    return ((h * 60 + m) * 60 + s) * 1000 + ms
+
+
+def parse_subtitle_text(content: str) -> List[SubtitleLine]:
+    """解析 SRT / VTT 文本为 ``SubtitleLine`` 列表。
+
+    兼容 ``HH:MM:SS,mmm``、``HH:MM:SS.mmm`` 与省略小时的 ``MM:SS.mmm``，
+    忽略 ``WEBVTT`` 文件头、序号行与 cue 样式后缀。
+    """
+    text = (content or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n{2,}", text.strip())
+    parsed: List[SubtitleLine] = []
+    for block in blocks:
+        raw_lines = [ln for ln in block.split("\n")]
+        if not raw_lines:
+            continue
+        tc_idx = -1
+        match = None
+        for idx, ln in enumerate(raw_lines):
+            m = _TIMECODE_LINE_RE.match(ln)
+            if m:
+                tc_idx = idx
+                match = m
+                break
+        if match is None or tc_idx < 0:
+            continue
+        start_ms = _timecode_to_ms(match.group(1), match.group(2), match.group(3), match.group(4))
+        end_ms = _timecode_to_ms(match.group(5), match.group(6), match.group(7), match.group(8))
+        cue_text = "\n".join(raw_lines[tc_idx + 1 :]).strip()
+        if not cue_text:
+            continue
+        if end_ms <= start_ms:
+            end_ms = start_ms + SUBTITLE_MIN_DURATION_MS
+        parsed.append(SubtitleLine(start_ms=start_ms, end_ms=end_ms, text=cue_text))
+    return parsed
+
+
+def atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8") -> None:
+    """原子写入文本文件（临时文件 + os.replace），避免并发读到半截文件。"""
+    import os
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(content, encoding=encoding)
+    os.replace(tmp, path)
+

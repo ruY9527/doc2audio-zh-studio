@@ -944,12 +944,39 @@ def _strip_weak_chars(text: str) -> str:
 
 
 def _flow_spans(text: str) -> List[Tuple[int, int]]:
-    """找出有闭合标签的 [连读]...[/连读] 区间（绝对偏移，闭开区间）。"""
+    """找出有闭合标签的 [连读]...[/连读] 区间（绝对偏移，闭开区间）。
+
+    避免把点状 ``[不停顿]`` 错误地与后文某个 ``[/连读]`` 配对。
+    """
+    src = text or ""
+    tokens: List[Tuple[int, int, str, str]] = []
+    for m in _FLOW_OPEN_RE.finditer(src):
+        tokens.append((m.start(), m.end(), "open", (m.group("flowopen") or "").strip().lower()))
+    for m in _FLOW_CLOSE_RE.finditer(src):
+        tokens.append((m.start(), m.end(), "close", (m.group("flowclose") or "").strip().lower()))
+    tokens.sort(key=lambda t: (t[0], t[1]))
+
     spans: List[Tuple[int, int]] = []
-    for opening in _FLOW_OPEN_RE.finditer(text or ""):
-        closing = _FLOW_CLOSE_RE.search(text, opening.end())
-        if closing:
-            spans.append((opening.start(), closing.end()))
+    stack: List[Tuple[int, str]] = []
+    for start, end, kind, word in tokens:
+        if kind == "open":
+            stack.append((start, word))
+        else:
+            # 优先匹配同词的未闭合开标签；若没有则退化为匹配最近的非「不停顿」开标签
+            hit_idx = -1
+            for i in range(len(stack) - 1, -1, -1):
+                if stack[i][1] == word:
+                    hit_idx = i
+                    break
+            if hit_idx < 0:
+                for i in range(len(stack) - 1, -1, -1):
+                    if not _NO_PAUSE_TAG_RE.fullmatch(f"[{stack[i][1]}]"):
+                        hit_idx = i
+                        break
+            if hit_idx >= 0:
+                open_start, _ = stack.pop(hit_idx)
+                spans.append((open_start, end))
+    spans.sort()
     return spans
 
 

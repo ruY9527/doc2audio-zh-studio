@@ -233,7 +233,20 @@
     bgmAudio: null,
     presets: [],
     draftTimer: null,
+    currentSubtitleFile: '',
+    originalSubtitleLines: [],
+    subtitleEditorOpen: false,
+    activeSubtitleIndex: -1,
+    historyQuery: '',
+    historyMediaType: 'all',
+    historySearchTimer: null,
+    highlightEnabled: true,
   };
+
+  function resolveMp3Bitrate(exportFormat) {
+    const map = { mp3_128: '128k', mp3_192: '192k', mp3_320: '320k' };
+    return map[String(exportFormat || '').toLowerCase()] || '128k';
+  }
 
   const EXPORT_EXT = {
     mp3_128: '.mp3', mp3_192: '.mp3', mp3_320: '.mp3', wav: '.wav', m4a: '.m4a',
@@ -834,6 +847,7 @@
 
   let statsTimer = null;
   function updateStats() {
+    refreshEditorHighlight();
     clearTimeout(statsTimer);
     statsTimer = setTimeout(() => {
       const s = computeLocalStats();
@@ -1428,7 +1442,7 @@
       parse_dialogue_prefix: $('#dialogueToggle').checked,
       use_pronunciation_dict: $('#pronEnabledToggle').checked,
       export_format: $('#exportFormatSelect').value,
-      mp3_bitrate: '128k',
+      mp3_bitrate: resolveMp3Bitrate($('#exportFormatSelect').value),
       loudnorm: $('#bgmLoudnormToggle').checked,
       bgm: collectBgmConfig(),
       cover_data_url: $('#exportFormatSelect').value === 'm4b' ? state.coverDataUrl : '',
@@ -1578,12 +1592,25 @@
     const subs = result.subtitles || {};
     const btn = $('#subtitleMenuBtn');
     const menu = $('#subtitleMenu');
+    const editToggle = $('#subtitleEditToggle');
     const formats = Object.keys(subs);
     if (!formats.length) {
       btn.classList.add('hidden');
       menu.classList.add('hidden');
-      $('#subtitlePreview').classList.add('hidden');
+      if (editToggle) {
+        editToggle.classList.add('hidden');
+        editToggle.textContent = '✎ 编辑字幕';
+      }
+      $('#subtitleEditor')?.classList.add('hidden');
+      const previewEl = $('#subtitlePreview');
+      previewEl.classList.add('hidden');
+      previewEl.dataset.text = '';
+      previewEl.textContent = '';
       state.subtitleLines = [];
+      state.currentSubtitleFile = '';
+      state.originalSubtitleLines = [];
+      state.subtitleEditorOpen = false;
+      state.activeSubtitleIndex = -1;
       stopSubtitleSync();
       return;
     }
@@ -1602,22 +1629,33 @@
 
     // 拉取 SRT 做实时高亮
     const srtName = subs.srt || subs.vtt;
+    state.currentSubtitleFile = srtName || '';
+    if (editToggle) editToggle.classList.toggle('hidden', !state.currentSubtitleFile);
     if (srtName) {
-      const fmt = subs.srt ? 'srt' : 'vtt';
-      fetch(`/api/subtitles/${encodeURIComponent(srtName)}`)
+      const previewEl = $('#subtitlePreview');
+      if (previewEl) {
+        previewEl.dataset.text = '';
+        previewEl.textContent = '';
+      }
+      fetch(`/api/subtitles/${encodeURIComponent(srtName)}?t=${Date.now()}`)
         .then((r) => (r.ok ? r.text() : ''))
         .then((txt) => {
           state.subtitleLines = parseSrt(txt);
+          state.originalSubtitleLines = state.subtitleLines.map((l) => ({ ...l }));
+          state.activeSubtitleIndex = -1;
           startSubtitleSync();
+          if (state.subtitleEditorOpen) renderSubtitleEditor();
         })
         .catch(() => { state.subtitleLines = []; });
     }
   }
 
   function parseTimeTag(stamp) {
-    const m = /(\d+):(\d+):(\d+)[,.](\d+)/.exec(stamp.trim());
+    const m = /(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})/.exec(String(stamp || '').trim());
     if (!m) return 0;
-    return ((+m[1]) * 3600 + (+m[2]) * 60 + (+m[3])) * 1000 + (+m[4]);
+    const h = m[1] ? (+m[1]) : 0;
+    const ms = +String(m[4]).padEnd(3, '0').slice(0, 3);
+    return (h * 3600 + (+m[2]) * 60 + (+m[3])) * 1000 + ms;
   }
 
   function parseSrt(text) {
@@ -1637,6 +1675,12 @@
     return lines;
   }
 
+  function getActiveMediaPlayer() {
+    const video = $('#videoPlayer');
+    if (video && !video.classList.contains('hidden')) return video;
+    return $('#player');
+  }
+
   function startSubtitleSync() {
     stopSubtitleSync();
     if (!state.subtitleLines.length) {
@@ -1644,19 +1688,30 @@
       return;
     }
     $('#subtitlePreview').classList.remove('hidden');
-    const player = $('#player');
     const render = () => {
-      const ms = player.currentTime * 1000;
-      const hit = state.subtitleLines.find((l) => ms >= l.start - 80 && ms <= l.end + 120);
+      const media = getActiveMediaPlayer();
+      const ms = (media ? media.currentTime : 0) * 1000;
+      const hitIdx = state.subtitleLines.findIndex((l) => ms >= l.start - 80 && ms <= l.end + 120);
       const el = $('#subtitlePreview');
-      if (hit) {
+      if (hitIdx >= 0) {
+        const hit = state.subtitleLines[hitIdx];
         if (el.dataset.text !== hit.text) {
           el.dataset.text = hit.text;
           el.textContent = hit.text;
         }
-      } else if (!el.dataset.text) {
+      } else if (!el.dataset.text && state.subtitleLines[0]) {
         el.textContent = state.subtitleLines[0].text;
         el.dataset.text = state.subtitleLines[0].text;
+      }
+      if (hitIdx !== state.activeSubtitleIndex) {
+        state.activeSubtitleIndex = hitIdx;
+        if (state.subtitleEditorOpen) {
+          const rows = $$('#subtitleEditorList .sub-row');
+          rows.forEach((row, idx) => row.classList.toggle('active', idx === hitIdx));
+          if (hitIdx >= 0 && rows[hitIdx]) {
+            rows[hitIdx].scrollIntoView({ block: 'nearest' });
+          }
+        }
       }
     };
     render();
@@ -1707,15 +1762,32 @@
           ${subLinks}
         </span>`;
       row.querySelector('[data-act="play"]').addEventListener('click', () => {
+        const videoPlayer = $('#videoPlayer');
+        if (videoPlayer) {
+          try { videoPlayer.pause(); } catch (e) { /* ignore */ }
+          videoPlayer.classList.add('hidden');
+          videoPlayer.removeAttribute('src');
+        }
         const player = $('#player');
+        player.classList.remove('hidden');
         $('#playerArea').classList.remove('hidden');
         $('#playerMeta').textContent = `${ch.filename} · ${ch.duration_label || ''}`;
         player.src = `/api/audio/${encodeURIComponent(ch.audio_filename)}?t=${Date.now()}`;
         player.load();
         player.play().catch(() => toast('播放失败，请重试', true));
+        const srtBtn = $('#srtDownloadBtn');
+        if (srtBtn) srtBtn.classList.add('hidden');
         const dl = $('#downloadBtn');
         dl.href = audioUrl;
         dl.setAttribute('download', ch.filename);
+        dl.dataset.saveUrl = audioUrl;
+        dl.dataset.saveName = ch.filename;
+        dl.lastChild.textContent = ` 下载 ${(String(ch.filename || '').split('.').pop() || 'mp3').toUpperCase()}`;
+        const locateBtn = $('#locateBtn');
+        if (locateBtn) {
+          locateBtn.classList.toggle('hidden', !Desktop.canOpenFolder || !ch.audio_filename);
+          locateBtn.onclick = () => Desktop.revealFile('audio', ch.audio_filename);
+        }
         dl.dataset.saveUrl = audioUrl;
         dl.dataset.saveName = ch.filename;
       });
@@ -1949,7 +2021,7 @@
       parse_dialogue_prefix: false,
       use_pronunciation_dict: $('#batchPronToggle').checked,
       export_format: $('#batchExportFormatSelect').value,
-      mp3_bitrate: '128k',
+      mp3_bitrate: resolveMp3Bitrate($('#batchExportFormatSelect').value),
       loudnorm: $('#bgmLoudnormToggle').checked,
       bgm: collectBgmConfig(),
     };
@@ -2083,13 +2155,33 @@
      ============================================================ */
   async function loadHistory() {
     try {
-      const data = await api('/api/history');
+      const params = new URLSearchParams();
+      if (state.historyQuery) params.set('q', state.historyQuery);
+      if (state.historyMediaType && state.historyMediaType !== 'all') {
+        params.set('media_type', state.historyMediaType);
+      }
+      const qs = params.toString();
+      const data = await api(qs ? `/api/history?${qs}` : '/api/history');
       state.history = data.records || [];
-      $('#historyCount').textContent = state.history.length;
+      const totalCount = typeof data.all_total === 'number' ? data.all_total : state.history.length;
+      $('#historyCount').textContent = totalCount;
       renderHistory();
     } catch (err) {
       // 静默失败，不打断主流程
     }
+  }
+
+  function formatHistoryBadge(rec) {
+    const isVideo = rec.media_type === 'video' || rec.type === 'video' || Boolean(rec.video_filename);
+    if (isVideo) return { label: 'MP4', cls: 'video' };
+    const fmt = String(rec.export_format || '').toLowerCase();
+    const audioName = String(rec.audio_filename || '').toLowerCase();
+    if (fmt === 'm4b' || audioName.endsWith('.m4b')) return { label: 'M4B', cls: 'm4b' };
+    if (fmt === 'wav' || audioName.endsWith('.wav')) return { label: 'WAV', cls: '' };
+    if (fmt === 'm4a' || audioName.endsWith('.m4a')) return { label: 'M4A', cls: '' };
+    if (fmt === 'mp3_320') return { label: 'MP3 320k', cls: '' };
+    if (fmt === 'mp3_192') return { label: 'MP3 192k', cls: '' };
+    return { label: rec.mp3_bitrate ? `MP3 ${rec.mp3_bitrate}` : 'MP3', cls: '' };
   }
 
   function renderHistory() {
@@ -2125,10 +2217,11 @@
       const audioUrl = isVideoHistory
         ? `/api/video/${encodeURIComponent(historyFileName)}?download=1`
         : `/api/audio/${encodeURIComponent(historyFileName)}?download=1`;
+      const badge = formatHistoryBadge(rec);
       item.innerHTML = `
         <div class="history-top">
           <div>
-            <div class="history-title">${escapeHtml(rec.title || rec.filename)}</div>
+            <div class="history-title">${escapeHtml(rec.title || rec.filename)}<span class="format-badge ${badge.cls}">${escapeHtml(badge.label)}</span></div>
             <p class="history-sub">
               <span class="gender-tag ${genderClass}">${voicePart}</span>
               &nbsp;${rec.char_count || 0} 字 · ${escapeHtml(rec.duration_label || '')}<br>
@@ -2153,22 +2246,40 @@
   }
 
   function playHistory(rec) {
-    if (rec.media_type === 'video') {
+    if (rec.media_type === 'video' || rec.type === 'video') {
       onVideoComplete(rec);
       closeDrawer();
       return;
     }
+    const videoPlayer = $('#videoPlayer');
+    if (videoPlayer) {
+      try { videoPlayer.pause(); } catch (e) { /* ignore */ }
+      videoPlayer.classList.add('hidden');
+      videoPlayer.removeAttribute('src');
+    }
+    const srtBtn = $('#srtDownloadBtn');
+    if (srtBtn) srtBtn.classList.add('hidden');
     const player = $('#player');
-    $('#videoPlayer').classList.add('hidden');
     $('#player').classList.remove('hidden');
     $('#playerArea').classList.remove('hidden');
+    const displayName = rec.filename || rec.audio_filename || 'audio.mp3';
     $('#playerMeta').textContent =
-      `${rec.filename} · ${rec.voice_name}（${rec.gender_label}）· ${rec.char_count} 字 · 时长 ${rec.duration_label}`;
+      `${displayName} · ${rec.voice_name}（${rec.gender_label}）· ${rec.char_count} 字 · 时长 ${rec.duration_label}`;
     player.src = `/api/audio/${encodeURIComponent(rec.audio_filename)}?t=${Date.now()}`;
     player.load();
     player.play().catch(() => toast('播放失败，请重试', true));
-    $('#downloadBtn').href = `/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1`;
-    $('#downloadBtn').setAttribute('download', rec.filename);
+    const dlUrl = `/api/audio/${encodeURIComponent(rec.audio_filename)}?download=1`;
+    const downloadBtn = $('#downloadBtn');
+    downloadBtn.href = dlUrl;
+    downloadBtn.setAttribute('download', displayName);
+    downloadBtn.dataset.saveUrl = dlUrl;
+    downloadBtn.dataset.saveName = displayName;
+    downloadBtn.lastChild.textContent = ` 下载 ${(String(displayName).split('.').pop() || 'mp3').toUpperCase()}`;
+    const locateBtn = $('#locateBtn');
+    if (locateBtn) {
+      locateBtn.classList.toggle('hidden', !Desktop.canOpenFolder || !rec.audio_filename);
+      locateBtn.onclick = () => Desktop.revealFile('audio', rec.audio_filename);
+    }
     setupSubtitles(rec);
     setupChapters(rec);
     closeDrawer();
@@ -2264,7 +2375,7 @@
       parse_dialogue_prefix: $('#dialogueToggle').checked,
       use_pronunciation_dict: $('#pronEnabledToggle').checked,
       export_format: $('#exportFormatSelect').value,
-      mp3_bitrate: '128k',
+      mp3_bitrate: resolveMp3Bitrate($('#exportFormatSelect').value),
       loudnorm: $('#bgmLoudnormToggle').checked,
       bgm: collectBgmConfig(),
     };
@@ -2724,7 +2835,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '2.3.0',
+      app_version: '2.4.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -3228,6 +3339,7 @@
     $('#playerMeta').textContent =
       `${result.title} · ${result.slide_count} 页 · ${result.render_engine || '自动渲染'} · 时长 ${result.duration_label}`;
     setupSubtitles(result);
+    setupChapters({ chapters: [] });
     stopPlayer();
     setProgress(100, '视频已生成');
     toast('讲解视频已生成');
@@ -3262,6 +3374,289 @@
     state.draftTimer = setInterval(saveDraft, 3000);
     initDesktop();
     initV23();
+    initV24();
+  }
+
+  /* ============================================================
+     V2.4：可视化指令高亮 / 字幕在线微调 / 历史记录搜索筛选
+     ============================================================ */
+  const HIGHLIGHT_STORAGE_KEY = 'doc2audio_tag_highlight_v24';
+  const HIGHLIGHT_MAX_LEN = 50000;
+  const HIGHLIGHT_TAG_RE = new RegExp(
+    [
+      '(<\\s*(?:break|pause)\\b[^<>]*?\\/?\\s*>)',
+      '(\\[\\s*(?:\\/\\s*)?(?:不停顿|无缝|不换气|nopause|no[\\s_\\-]*pause|no[\\s_\\-]*break|连读|flow)\\s*\\])',
+      '([［【（(]\\s*(?:\\/\\s*)?(?:不停顿|无缝|不换气|nopause|no[\\s_\\-]*pause|no[\\s_\\-]*break|连读|flow)\\s*[］】）)])',
+      '([\\[［【（(]\\s*(?:(?:short|long|短|长)[_\\-\\s]*)?(?:停顿|pause|break|silence)[^\\]］】）)]*[\\]］】）)])',
+      // 指令标签与后端 DIRECTIVE_RE 一致：仅允许 [] / ［］ / 【】，排除普通正文圆括号（）
+      '([\\[［【]\\s*(?:声音|音色|角色|voice|speaker|女声|男声|默认声音|默认角色|恢复声音|恢复默认|重置全部|全部重置|reset|clear|\\/?\\s*role)[^\\]］】]*[\\]］】])',
+      '([\\[［【]\\s*(?:\\/\\s*)?(?:强调|重读|emphasis|strong)\\s*[\\]］】])',
+      '([\\[［【]\\s*(?:\\/\\s*)?(?:语速|音量|音高|语气|情绪|风格|轻柔|rate|volume|pitch|style|tone|prosody)[^\\]］】]*[\\]］】])',
+    ].join('|'),
+    'gi'
+  );
+
+  function isZeroPauseToken(token) {
+    const raw = String(token || '');
+    const m = /(?:time\s*[=:]\s*["']?|[:：=\s])(\d+(?:\.\d+)?)\s*(?:毫秒|ms|秒钟|seconds|second|secs|sec|s|秒)?\s*(?:["']|\/?>|[\]］】）)])/i.exec(raw);
+    if (!m) return false;
+    return parseFloat(m[1]) === 0;
+  }
+
+  function renderHighlightedHtml(rawText) {
+    let html = '';
+    let lastIndex = 0;
+    const re = new RegExp(HIGHLIGHT_TAG_RE.source, 'gi');
+    let m;
+    while ((m = re.exec(rawText)) !== null) {
+      if (m.index > lastIndex) {
+        html += escapeHtml(rawText.slice(lastIndex, m.index));
+      }
+      const token = m[0];
+      let cls = 'hl-pause';
+      if (m[2] || m[3]) cls = 'hl-nopause';
+      else if (m[1] || m[4]) cls = isZeroPauseToken(token) ? 'hl-nopause' : 'hl-pause';
+      else if (m[5]) cls = 'hl-voice';
+      else if (m[6]) cls = 'hl-emphasis';
+      else if (m[7]) cls = 'hl-tone';
+      html += `<span class="hl ${cls}">${escapeHtml(token)}</span>`;
+      lastIndex = re.lastIndex;
+    }
+    if (lastIndex < rawText.length) {
+      html += escapeHtml(rawText.slice(lastIndex));
+    }
+    // 末尾换行哨兵：避免最后一行回车时高度错位
+    if (rawText.endsWith('\n')) html += '\n';
+    return html;
+  }
+
+  function syncBackdropGeometry() {
+    const backdrop = $('#editorBackdrop');
+    if (!backdrop || !textArea) return;
+    backdrop.style.height = `${textArea.offsetHeight}px`;
+    // 同步去除原生垂直滚动条宽度，防止长文换行错位
+    backdrop.style.width = `${Math.max(0, textArea.clientWidth + 2)}px`;
+  }
+
+  function refreshEditorHighlight() {
+    const backdrop = $('#editorBackdrop');
+    if (!backdrop || !textArea) return;
+    const raw = textArea.value || '';
+    const active = state.highlightEnabled && raw.length <= HIGHLIGHT_MAX_LEN;
+    backdrop.classList.toggle('hidden', !active);
+    textArea.classList.toggle('has-highlight', active);
+    if (!active) return;
+    backdrop.innerHTML = renderHighlightedHtml(raw);
+    backdrop.scrollTop = textArea.scrollTop;
+    backdrop.scrollLeft = textArea.scrollLeft;
+    syncBackdropGeometry();
+  }
+
+  function initEditorHighlight() {
+    const toggle = $('#highlightToggle');
+    const backdrop = $('#editorBackdrop');
+    if (!toggle || !backdrop || !textArea) return;
+    try {
+      const saved = localStorage.getItem(HIGHLIGHT_STORAGE_KEY);
+      if (saved === '0') state.highlightEnabled = false;
+    } catch (_) { /* ignore storage errors */ }
+    toggle.checked = state.highlightEnabled;
+    toggle.addEventListener('change', () => {
+      state.highlightEnabled = toggle.checked;
+      try {
+        localStorage.setItem(HIGHLIGHT_STORAGE_KEY, state.highlightEnabled ? '1' : '0');
+      } catch (_) { /* ignore storage errors */ }
+      refreshEditorHighlight();
+    });
+    textArea.addEventListener('input', refreshEditorHighlight);
+    textArea.addEventListener('scroll', () => {
+      backdrop.scrollTop = textArea.scrollTop;
+      backdrop.scrollLeft = textArea.scrollLeft;
+    });
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (state.highlightEnabled) {
+          syncBackdropGeometry();
+        }
+      });
+      ro.observe(textArea);
+    }
+    refreshEditorHighlight();
+  }
+
+  function formatSubClock(ms) {
+    const total = Math.max(0, Math.round(ms || 0));
+    const m = Math.floor(total / 60000);
+    const s = Math.floor((total % 60000) / 1000);
+    const cs = Math.floor((total % 1000) / 100);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${cs}`;
+  }
+
+  function renderSubtitleEditor() {
+    const list = $('#subtitleEditorList');
+    const meta = $('#subtitleEditorMeta');
+    if (!list) return;
+    const lines = state.subtitleLines || [];
+    if (meta) meta.textContent = `共 ${lines.length} 条 · 点击时间戳跳转试听`;
+    if (!lines.length) {
+      list.innerHTML = '<div class="empty-state" style="padding:18px 8px;">暂无可编辑的字幕行</div>';
+      return;
+    }
+    list.innerHTML = '';
+    lines.forEach((line, idx) => {
+      const row = document.createElement('div');
+      row.className = 'sub-row' + (idx === state.activeSubtitleIndex ? ' active' : '');
+      row.innerHTML = `
+        <button class="sub-time" type="button" title="跳转到此处播放">${formatSubClock(line.start)}</button>
+        <input class="sub-text" type="text" value="${escapeHtml(line.text)}" aria-label="第 ${idx + 1} 行字幕" />
+        <span class="sub-ops">
+          <button class="sub-op" data-op="split" type="button" title="拆分成两行">✂</button>
+          <button class="sub-op" data-op="merge" type="button" title="并入下一行"${idx === lines.length - 1 ? ' disabled' : ''}>⇣</button>
+          <button class="sub-op danger" data-op="del" type="button" title="删除该行">✕</button>
+        </span>`;
+      row.querySelector('.sub-time').addEventListener('click', () => {
+        const media = getActiveMediaPlayer();
+        if (media) {
+          media.currentTime = Math.max(0, (line.start || 0) / 1000);
+          media.play().catch(() => {});
+        }
+      });
+      row.querySelector('.sub-text').addEventListener('input', (ev) => {
+        state.subtitleLines[idx].text = ev.target.value;
+      });
+      row.querySelector('[data-op="split"]').addEventListener('click', () => {
+        const txt = String(line.text || '').trim();
+        if (txt.length < 2) return;
+        const mid = Math.floor(txt.length / 2);
+        const start = Math.max(0, Math.round(line.start || 0));
+        const end = Math.max(start + 2, Math.round(line.end || start + 2));
+        const midMs = Math.min(end - 1, Math.max(start + 1, Math.round((start + end) / 2)));
+        const left = { start, end: midMs, text: txt.slice(0, mid).trim() };
+        const right = { start: midMs, end, text: txt.slice(mid).trim() };
+        state.subtitleLines.splice(idx, 1, left, right);
+        renderSubtitleEditor();
+      });
+      row.querySelector('[data-op="merge"]').addEventListener('click', () => {
+        if (idx >= state.subtitleLines.length - 1) return;
+        const next = state.subtitleLines[idx + 1];
+        state.subtitleLines.splice(idx, 2, {
+          start: line.start,
+          end: Math.max(line.end, next.end),
+          text: `${line.text} ${next.text}`.trim(),
+        });
+        renderSubtitleEditor();
+      });
+      row.querySelector('[data-op="del"]').addEventListener('click', () => {
+        if (state.subtitleLines.length <= 1) {
+          toast('至少需要保留一条字幕', true);
+          return;
+        }
+        state.subtitleLines.splice(idx, 1);
+        renderSubtitleEditor();
+      });
+      list.appendChild(row);
+    });
+  }
+
+  async function saveSubtitleEdits() {
+    if (!state.currentSubtitleFile) return;
+    const payloadLines = (state.subtitleLines || [])
+      .map((l) => ({
+        start_ms: Math.max(0, Math.round(l.start || 0)),
+        end_ms: Math.max(0, Math.round(l.end || (l.start || 0) + 100)),
+        text: String(l.text || '').trim(),
+      }))
+      .filter((l) => l.text);
+    if (!payloadLines.length) {
+      toast('字幕不能为空', true);
+      return;
+    }
+    try {
+      const res = await api(`/api/subtitles/${encodeURIComponent(state.currentSubtitleFile)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines: payloadLines }),
+      });
+      state.subtitleLines = (res.lines || []).map((l) => ({
+        start: l.start_ms,
+        end: l.end_ms,
+        text: l.text,
+      }));
+      state.originalSubtitleLines = state.subtitleLines.map((l) => ({ ...l }));
+      const preview = $('#subtitlePreview');
+      if (preview) preview.dataset.text = '';
+      renderSubtitleEditor();
+      const synced = Object.keys(res.updated_files || {}).map((k) => k.toUpperCase()).join(' / ');
+      toast(`已保存字幕并同步更新 ${synced || '当前文件'}`);
+    } catch (err) {
+      toast('保存字幕失败：' + err.message, true);
+    }
+  }
+
+  function initSubtitleEditor() {
+    const toggle = $('#subtitleEditToggle');
+    const panel = $('#subtitleEditor');
+    const saveBtn = $('#subtitleSaveBtn');
+    const revertBtn = $('#subtitleRevertBtn');
+    if (!toggle || !panel) return;
+    toggle.addEventListener('click', async () => {
+      if (!state.currentSubtitleFile) return;
+      state.subtitleEditorOpen = !state.subtitleEditorOpen;
+      panel.classList.toggle('hidden', !state.subtitleEditorOpen);
+      toggle.textContent = state.subtitleEditorOpen ? '收起字幕编辑' : '✎ 编辑字幕';
+      if (state.subtitleEditorOpen) {
+        try {
+          const data = await api(`/api/subtitles/${encodeURIComponent(state.currentSubtitleFile)}/lines`);
+          state.subtitleLines = (data.lines || []).map((l) => ({
+            start: l.start_ms,
+            end: l.end_ms,
+            text: l.text,
+          }));
+          state.originalSubtitleLines = state.subtitleLines.map((l) => ({ ...l }));
+        } catch (_) {
+          /* 回退使用已解析的 state.subtitleLines */
+        }
+        renderSubtitleEditor();
+      }
+    });
+    if (saveBtn) saveBtn.addEventListener('click', saveSubtitleEdits);
+    if (revertBtn) {
+      revertBtn.addEventListener('click', () => {
+        state.subtitleLines = state.originalSubtitleLines.map((l) => ({ ...l }));
+        renderSubtitleEditor();
+        toast('已还原为上次保存的字幕');
+      });
+    }
+  }
+
+  function initHistoryTools() {
+    const search = $('#historySearch');
+    const filters = $('#historyFilters');
+    if (search) {
+      search.addEventListener('input', () => {
+        clearTimeout(state.historySearchTimer);
+        state.historySearchTimer = setTimeout(() => {
+          state.historyQuery = search.value.trim();
+          loadHistory();
+        }, 200);
+      });
+    }
+    if (filters) {
+      filters.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-media-type]');
+        if (!btn) return;
+        const type = btn.dataset.mediaType || 'all';
+        state.historyMediaType = type;
+        $$('#historyFilters button').forEach((b) => b.classList.toggle('active', b === btn));
+        loadHistory();
+      });
+    }
+  }
+
+  function initV24() {
+    initEditorHighlight();
+    initSubtitleEditor();
+    initHistoryTools();
   }
 
   function initV23() {
@@ -3340,7 +3735,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v2.3';
+      $('#versionBadge').textContent = 'v2.4';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -3348,11 +3743,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '2.3'} 桌面版` : `v${info.app_version || '2.3'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '2.4'} 桌面版` : `v${info.app_version || '2.4'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.3.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.4.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
