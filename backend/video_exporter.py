@@ -418,6 +418,9 @@ def normalize_video_options(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]
     subtitle_mode = str(raw.get("subtitle_mode") or config.VIDEO_DEFAULT_SUBTITLE_MODE).strip()
     if subtitle_mode not in config.VIDEO_SUBTITLE_MODES:
         subtitle_mode = config.VIDEO_DEFAULT_SUBTITLE_MODE
+    subtitle_style = str(raw.get("subtitle_style") or config.VIDEO_DEFAULT_SUBTITLE_STYLE).strip().lower()
+    if subtitle_style not in config.VIDEO_SUBTITLE_STYLES:
+        subtitle_style = config.VIDEO_DEFAULT_SUBTITLE_STYLE
 
     def _ms(key: str, default: int, lo: int, hi: int) -> int:
         try:
@@ -430,6 +433,7 @@ def normalize_video_options(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]
         "resolution": resolution,
         "transition": transition,
         "subtitle_mode": subtitle_mode,
+        "subtitle_style": subtitle_style,
         "slide_pause_ms": _ms("slide_pause_ms", config.VIDEO_SLIDE_PAUSE_MS, 0, 5000),
         "empty_slide_ms": _ms("empty_slide_ms", config.VIDEO_EMPTY_SLIDE_MS, 500, 10000),
         "engine": str(raw.get("engine") or "auto").strip(),
@@ -446,6 +450,7 @@ def build_video(
     resolution: str = config.VIDEO_DEFAULT_RESOLUTION,
     transition: str = "none",
     subtitle_srt: Optional[Path] = None,
+    subtitle_style: str = config.VIDEO_DEFAULT_SUBTITLE_STYLE,
     work_dir: Optional[Path] = None,
 ) -> Path:
     """用内置 ffmpeg 把图片序列 + 音轨合成 MP4。
@@ -480,21 +485,25 @@ def build_video(
     ]
     if transition == "fade":
         cursor = 0.0
-        fade = float(config.VIDEO_FADE_SECONDS)
+        base_fade = float(config.VIDEO_FADE_SECONDS)
         for index, duration_ms_i in enumerate(durations_ms):
+            dur_s = max(0.05, int(duration_ms_i) / 1000.0)
+            # 短页安全钳制：淡入/淡出各不超过单页时长的 35%，防止重叠闪黑
+            fade = min(base_fade, dur_s * 0.35)
             start = cursor
-            end = cursor + max(1, int(duration_ms_i)) / 1000.0
+            end = cursor + dur_s
             if index > 0:
                 filters.append(f"fade=t=in:st={start:.3f}:d={fade:.3f}")
             if index < len(durations_ms) - 1:
-                filters.append(f"fade=t=out:st={max(0.0, end - fade):.3f}:d={fade:.3f}")
+                filters.append(f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}")
             cursor = end
     if subtitle_srt is not None:
         shutil.copyfile(subtitle_srt, work / "subs.srt")
-        filters.append(
-            "subtitles=subs.srt:force_style='FontSize=22,PrimaryColour=&H00FFFFFF,"
-            "OutlineColour=&H00000000,Outline=2,MarginV=32'"
+        style_str = config.VIDEO_SUBTITLE_STYLES.get(
+            subtitle_style,
+            config.VIDEO_SUBTITLE_STYLES[config.VIDEO_DEFAULT_SUBTITLE_STYLE],
         )
+        filters.append(f"subtitles=subs.srt:force_style='{style_str}'")
 
     cmd = [
         ensure_ffmpeg(),
@@ -574,6 +583,7 @@ async def synthesize_pptx_video(
     bgm: Optional[Dict[str, Any]] = None,
     loudnorm: bool = False,
     use_pronunciation_dict: bool = True,
+    slide_overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """任务入口：产出 MP4 + 外挂 SRT，并写入历史记录。"""
     work_dir = config.TMP_DIR / f"video_task_{state.task_id}"
@@ -593,6 +603,15 @@ async def synthesize_pptx_video(
         slides = parse_pptx_slides(Path(session["pptx_path"]), mode=opts["pptx_mode"])
         if not slides:
             raise ValueError("该 PPT 中没有幻灯片。")
+        # V2.5：应用前端逐页讲稿微调覆盖（无需重传 PPTX）
+        if isinstance(slide_overrides, dict) and slide_overrides:
+            for idx_i, slide in enumerate(slides):
+                key_1 = str(idx_i + 1)
+                key_0 = str(idx_i)
+                if key_1 in slide_overrides:
+                    slide.script = str(slide_overrides[key_1] or "")
+                elif key_0 in slide_overrides:
+                    slide.script = str(slide_overrides[key_0] or "")
         custom = [Path(p) for p in session.get("custom_images") or []]
         images, used_engine = await asyncio.to_thread(
             render_slide_images,
@@ -759,6 +778,7 @@ async def synthesize_pptx_video(
                 resolution=opts["resolution"],
                 transition=opts["transition"],
                 subtitle_srt=srt_path if opts["subtitle_mode"] == "burn" else None,
+                subtitle_style=opts["subtitle_style"],
                 work_dir=work_dir / "ffmpeg",
             ),
         )

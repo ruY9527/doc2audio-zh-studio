@@ -270,6 +270,61 @@ def _sentence_events(source: Any) -> List[Tuple[int, int, str]]:
     return merge_word_events(raw)
 
 
+def _remap_segment_events(
+    seg_text: str, segment_events: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """音字分离时把真实边界事件重新映射回原文子句，避免整段塌缩成一条。"""
+    import re as _re
+
+    if not segment_events:
+        return []
+    ordered = sorted(segment_events, key=lambda e: (e["start_ms"], e["end_ms"]))
+    start = min(e["start_ms"] for e in ordered)
+    end = max(e["end_ms"] for e in ordered)
+    end = max(start + 1, end)
+
+    body = (seg_text or "").strip()
+    if not body:
+        return []
+    if len(ordered) == 1:
+        return [{"start_ms": start, "end_ms": end, "text": body}]
+
+    # 优先按原文句末标点切分子句，并按真实事件数/字符权重分配时间边界
+    clauses = [
+        c.strip()
+        for c in _re.findall(r"[^。！？!?…；;]+[。！？!?…；;]*|[^。！？!?…；;]+", body)
+        if c.strip()
+    ]
+    if len(clauses) <= 1:
+        return [{"start_ms": start, "end_ms": end, "text": body}]
+
+    if len(clauses) == len(ordered):
+        return [
+            {
+                "start_ms": ev["start_ms"],
+                "end_ms": max(ev["start_ms"] + 1, ev["end_ms"]),
+                "text": clause,
+            }
+            for clause, ev in zip(clauses, ordered)
+        ]
+
+    # 数量不完全相等时，按字符比例映射到真实事件总时间跨度 [start, end]
+    total_chars = sum(len(c) for c in clauses) or len(clauses)
+    span = end - start
+    cursor = start
+    remapped: List[Dict[str, Any]] = []
+    for i, clause in enumerate(clauses):
+        if i == len(clauses) - 1:
+            piece_end = end
+        else:
+            share = span * len(clause) / total_chars
+            piece_end = cursor + max(1, int(round(share)))
+        piece_end = min(end, max(cursor + 1, piece_end))
+        remapped.append({"start_ms": cursor, "end_ms": piece_end, "text": clause})
+        cursor = piece_end
+    return remapped
+
+
 def build_track(
     segments: Sequence[Segment],
     audio_paths: Dict[int, Any],
@@ -425,8 +480,8 @@ def build_track(
         "total_ms": cursor_ms,
     }
     if collect_timing:
-        # 音字分离：若本段被读音词典替换过，边界事件里的文字是「读音文本」，
-        # 必须用原文 seg.text 覆盖，否则字幕会出现 G M P / 虫塑 这类同音字。
+        # 音字分离：若本段被读音词典或连读改写过，边界事件里的文字是「读音文本」，
+        # 必须用原文 seg.text 覆盖；V2.5 起保留子句级时间片，不再粗暴塌缩成一条。
         for idx, seg in enumerate(segments):
             if seg.type != "speech" or not seg.tts_text or seg.tts_text == seg.text:
                 continue
@@ -437,13 +492,16 @@ def build_track(
             ]
             if not segment_events:
                 continue
-            start = min(e["start_ms"] for e in segment_events)
-            end = max(e["end_ms"] for e in segment_events)
-            segment_events[0]["text"] = seg.text
-            segment_events[0]["start_ms"] = start
-            segment_events[0]["end_ms"] = max(start + 1, end)
-            drop_ids = {id(e) for e in segment_events[1:]}
-            timeline[:] = [e for e in timeline if id(e) not in drop_ids]
+            remapped = _remap_segment_events(seg.text, segment_events)
+            drop_ids = {id(e) for e in segment_events}
+            first_pos = next(
+                (i for i, e in enumerate(timeline) if id(e) in drop_ids),
+                len(timeline),
+            )
+            cleaned = [e for e in timeline if id(e) not in drop_ids]
+            for offset_i, item in enumerate(remapped):
+                cleaned.insert(first_pos + offset_i, item)
+            timeline[:] = cleaned
 
     if collect_timing:
         stats["events"] = timeline

@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>中文语音工坊 · Doc2Audio</title>
-<link rel="stylesheet" href="/styles.css?v=2.4.0" />
+<link rel="stylesheet" href="/styles.css?v=2.5.0" />
 </head>
 <body>
 <header class="topbar">
@@ -15,7 +15,7 @@
       </svg>
     </div>
     <div class="brand-text">
-      <h1>中文语音工坊 · Doc2Audio<span class="version-badge" id="versionBadge">v2.4</span></h1>
+      <h1>中文语音工坊 · Doc2Audio<span class="version-badge" id="versionBadge">v2.5</span></h1>
       <p>文档与文本转流畅中文音频</p>
     </div>
   </div>
@@ -165,6 +165,17 @@
         <button class="btn btn-primary btn-sm" id="customPauseConfirm" type="button">插入</button>
         <button class="btn btn-ghost btn-sm" id="customPauseCancel" type="button">取消</button>
         <span class="hint-inline">可填 0 ~ 5.0（填 0 即 [不停顿]）</span>
+      </div>
+
+      <div class="tag-quickbar" id="tagQuickbar" aria-label="快捷指令标签">
+        <span class="quickbar-label">快捷插入：</span>
+        <button class="btn btn-chip" type="button" data-insert="[停顿 1秒]">停顿 1s</button>
+        <button class="btn btn-chip" type="button" data-insert="[不停顿]">不停顿</button>
+        <button class="btn btn-chip" type="button" data-wrap-open="[连读]" data-wrap-close="[/连读]">连读包裹</button>
+        <button class="btn btn-chip" type="button" data-wrap-open="[强调]" data-wrap-close="[/强调]">强调包裹</button>
+        <button class="btn btn-chip" type="button" data-insert="[语速 0.9x]">语速 0.9x</button>
+        <span class="spacer"></span>
+        <button class="diag-badge hidden" id="diagBadge" type="button" title="点击跳转到标签问题位置"></button>
       </div>
 
       <div class="editor-wrap" id="editorWrap">
@@ -346,6 +357,13 @@
               <option value="none">无字幕</option>
             </select>
           </label>
+          <label class="mini-field">字幕样式
+            <select id="videoSubtitleStyle">
+              <option value="classic">经典白字黑边</option>
+              <option value="box">商务深底条</option>
+              <option value="compact">简洁小字</option>
+            </select>
+          </label>
           <label class="mini-field">翻页停顿
             <select id="videoSlidePause">
               <option value="0">0s</option>
@@ -360,6 +378,13 @@
           <span class="btn btn-ghost btn-sm" id="slideImagesBtn">⬆ 上传自定义幻灯片图片序列（可选）</span>
         </label>
         <p class="hint-inline" id="slideImagesHint">未上传时自动使用 PowerPoint / LibreOffice / 内置卡片渲染。</p>
+        <div class="slide-scripts-panel hidden" id="slideScriptsPanel">
+          <div class="slide-scripts-head">
+            <span>逐页讲稿预览（可直接改字，无需重传 PPT）</span>
+            <span class="muted" id="slideScriptsCount">0 页</span>
+          </div>
+          <div class="slide-scripts-list" id="slideScriptsList"></div>
+        </div>
       </div>
 
       <div class="field">
@@ -441,8 +466,21 @@
           <div class="subtitle-editor-head">
             <span class="subtitle-editor-title">字幕时间轴微调 <span class="muted" id="subtitleEditorMeta"></span></span>
             <div class="subtitle-editor-actions">
+              <button class="btn btn-ghost btn-sm" id="subtitleUndoBtn" type="button" title="撤销上次字幕修改" disabled>↶ 撤销</button>
+              <button class="btn btn-ghost btn-sm" id="subtitleRedoBtn" type="button" title="重做字幕修改" disabled>↷ 重做</button>
               <button class="btn btn-ghost btn-sm" id="subtitleRevertBtn" type="button">还原</button>
               <button class="btn btn-primary btn-sm" id="subtitleSaveBtn" type="button">💾 保存字幕</button>
+            </div>
+          </div>
+          <div class="subtitle-editor-tools">
+            <div class="sub-tool-group">
+              <input type="number" id="subShiftInput" class="sub-tool-input" step="0.1" value="0.5" title="偏移秒数（可填负数）" style="width:68px;" />
+              <button class="btn btn-chip" id="subShiftBtn" type="button" title="整体平移全部字幕时间戳">整体偏移(s)</button>
+            </div>
+            <div class="sub-tool-group sub-tool-replace">
+              <input type="text" id="subFindInput" class="sub-tool-input" placeholder="查找词…" />
+              <input type="text" id="subReplaceInput" class="sub-tool-input" placeholder="替换为…" />
+              <button class="btn btn-chip" id="subReplaceBtn" type="button">全部替换</button>
             </div>
           </div>
           <div class="subtitle-editor-list" id="subtitleEditorList"></div>
@@ -761,6 +799,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=2.4.0"></script>
+<script src="/app.js?v=2.5.0"></script>
 </body>
 </html>

@@ -1123,6 +1123,131 @@ input[type="range"]::-moz-range-thumb {
 .sub-op:hover { background: #f1f5f9; color: var(--text); }
 .sub-op.danger:hover { background: #fee2e2; color: var(--danger); }
 
+/* ---- V2.5：快捷标签栏 / 语法诊断 / 字幕精校工具条 / PPT 逐页讲稿 ---- */
+.tag-quickbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.quickbar-label {
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+.tag-quickbar .btn-chip {
+  padding: 2px 9px;
+  font-size: 11.5px;
+}
+.diag-badge {
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #b45309;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.diag-badge:hover { background: #fef3c7; }
+.diag-badge.hidden { display: none; }
+
+.subtitle-editor-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #f9fbff;
+}
+.sub-tool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sub-tool-replace {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.sub-tool-input {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  color: var(--text);
+  background: #fff;
+  outline: none;
+  min-width: 0;
+  flex: 1 1 60px;
+}
+.sub-tool-input:focus { border-color: #93c5fd; }
+.sub-nudge {
+  flex: 0 0 auto;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: var(--text-mute);
+  font-size: 10.5px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+.sub-nudge:hover { background: #eff6ff; color: var(--primary); border-color: #93c5fd; }
+
+.slide-scripts-panel {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: #fcfdff;
+  overflow: hidden;
+}
+.slide-scripts-panel.hidden { display: none; }
+.slide-scripts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--line-soft);
+}
+.slide-scripts-list {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slide-script-item {
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: #fff;
+}
+.slide-script-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-sub, #475569);
+  margin-bottom: 4px;
+}
+.slide-script-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 46px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  outline: none;
+}
+.slide-script-input:focus { border-color: #93c5fd; }
+
 /* ---- 分章列表 ---- */
 .chapter-area {
   margin-top: 14px;

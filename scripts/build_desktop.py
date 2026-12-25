@@ -43,7 +43,7 @@ BIN_DIR = ROOT / "bin"
 ASSETS_DIR = ROOT / "assets"
 
 APP_NAME = "中文语音工坊"
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 
 PLATFORM_ID = (
     "windows"

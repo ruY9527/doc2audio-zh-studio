@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 APP_VERSION = VERSION
 
 
@@ -287,6 +287,13 @@ VIDEO_TRANSITIONS = ("none", "fade")
 VIDEO_FADE_SECONDS = 0.4
 VIDEO_SUBTITLE_MODES = ("burn", "external", "none")
 VIDEO_DEFAULT_SUBTITLE_MODE = "burn"
+# V2.5：视频字幕烧录样式预设
+VIDEO_SUBTITLE_STYLES: Dict[str, str] = {
+    "classic": "FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,BorderStyle=1,MarginV=32",
+    "box": "FontSize=21,PrimaryColour=&H00FFFFFF,BackColour=&H99000000,Outline=0,BorderStyle=3,MarginV=30",
+    "compact": "FontSize=18,PrimaryColour=&H00F8FAFC,OutlineColour=&H00111827,Outline=1.5,BorderStyle=1,MarginV=24",
+}
+VIDEO_DEFAULT_SUBTITLE_STYLE = "classic"
 VIDEO_FPS = 25
 
 #: GitHub Releases 检查更新

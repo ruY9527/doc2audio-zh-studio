@@ -351,6 +351,7 @@ class VideoSynthesizeRequest(BaseModel):
     bgm: Optional[Dict[str, Any]] = None
     loudnorm: bool = False
     use_pronunciation_dict: bool = True
+    slide_overrides: Dict[str, str] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -1292,6 +1293,7 @@ async def video_synthesize(payload: VideoSynthesizeRequest) -> Dict[str, Any]:
             bgm=payload.bgm,
             loudnorm=payload.loudnorm,
             use_pronunciation_dict=payload.use_pronunciation_dict,
+            slide_overrides=payload.slide_overrides,
         )
     )
     return {

@@ -241,6 +241,13 @@
     historyMediaType: 'all',
     historySearchTimer: null,
     highlightEnabled: true,
+    // V2.5
+    subtitleUndoStack: [],
+    subtitleRedoStack: [],
+    highlightTimer: null,
+    pptxSlides: [],
+    slideOverrides: {},
+    lastDiagnostics: [],
   };
 
   function resolveMp3Bitrate(exportFormat) {
@@ -2234,11 +2241,13 @@
           <a class="btn btn-chip" href="${audioUrl}" download data-save-url="${audioUrl}" data-save-name="${escapeHtml(historyFileName || '')}">下载</a>
           <button class="btn btn-chip${Desktop.canOpenFolder ? '' : ' hidden'}" data-action="locate" type="button" title="在文件管理器中定位">📂 定位</button>
           ${subLinks}${zipLink}
+          <button class="btn btn-chip" data-action="reuse" type="button" title="仅复用该条的播音员、语速、停顿与格式参数">复用参数</button>
           <button class="btn btn-chip" data-action="load" type="button">载入原文</button>
           <button class="btn btn-chip danger-text" data-action="delete" type="button">删除</button>
         </div>`;
       item.querySelector('[data-action="play"]').addEventListener('click', () => playHistory(rec));
       item.querySelector('[data-action="locate"]').addEventListener('click', () => Desktop.revealFile(isVideoHistory ? 'video' : 'audio', historyFileName));
+      item.querySelector('[data-action="reuse"]').addEventListener('click', () => reuseHistoryParams(rec));
       item.querySelector('[data-action="load"]').addEventListener('click', () => loadHistoryText(rec));
       item.querySelector('[data-action="delete"]').addEventListener('click', () => deleteHistory(rec));
       list.appendChild(item);
@@ -2283,6 +2292,48 @@
     setupSubtitles(rec);
     setupChapters(rec);
     closeDrawer();
+  }
+
+  async function reuseHistoryParams(rec) {
+    try {
+      const detail = await api(`/api/history/${encodeURIComponent(rec.id)}`);
+      if (detail.voice_id) {
+        selectVoice(detail.voice_id);
+        const voice = state.voices.find((v) => v.id === detail.voice_id);
+        if (voice && voice.gender !== state.gender) {
+          state.gender = voice.gender;
+          $$('.card.voice-card .tab').forEach((t) => {
+            if (t.closest('#batchView')) return;
+            t.classList.toggle('active', t.dataset.gender === voice.gender);
+          });
+          renderVoices();
+        }
+      }
+      if (typeof detail.rate === 'number') {
+        state.rate = detail.rate;
+        if ($('#rateSlider')) $('#rateSlider').value = String(detail.rate);
+        if ($('#rateVal')) $('#rateVal').textContent = `${Number(detail.rate).toFixed(2).replace(/\.?0+$/, '')}x`;
+      }
+      if (typeof detail.auto_pause === 'boolean' && $('#autoPauseToggle')) {
+        $('#autoPauseToggle').checked = detail.auto_pause;
+      }
+      if (detail.export_format && $('#exportFormatSelect') && detail.export_format !== 'mp4') {
+        $('#exportFormatSelect').value = detail.export_format;
+        updateExportExt();
+        updateM4bOptions();
+      }
+      if (typeof detail.loudnorm === 'boolean' && $('#bgmLoudnormToggle')) {
+        $('#bgmLoudnormToggle').checked = detail.loudnorm;
+      }
+      if (typeof detail.use_pronunciation_dict === 'boolean' && $('#pronEnabledToggle')) {
+        $('#pronEnabledToggle').checked = detail.use_pronunciation_dict;
+      }
+      updateStats();
+      closeDrawer();
+      toast('已复用该历史记录的合成参数（正文未覆盖）');
+    } catch (err) {
+      toast('复用参数失败：' + err.message, true);
+    }
   }
 
   async function loadHistoryText(rec) {
@@ -2835,7 +2886,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '2.4.0',
+      app_version: '2.5.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -3222,6 +3273,10 @@
     state.pptxSessionId = '';
     state.pptxFile = null;
     state.slideImageFiles = [];
+    state.pptxSessionId = '';
+    state.pptxSlides = [];
+    state.slideOverrides = {};
+    $('#slideScriptsPanel')?.classList.add('hidden');
     state.videoMode = 'audio';
     $('#videoModeSwitch').classList.add('hidden');
     $('#videoConfig').classList.add('hidden');
@@ -3238,9 +3293,39 @@
     state.slideImageFiles.forEach((img) => form.append('images', img));
     const data = await api('/api/video/upload-pptx', { method: 'POST', body: form });
     state.pptxSessionId = data.pptx_session_id;
+    state.pptxSlides = Array.isArray(data.slides) ? data.slides : [];
+    state.slideOverrides = {};
+    renderSlideScripts();
     $('#videoModeSwitch').classList.remove('hidden');
     renderVideoCapabilities(data.capabilities || {});
     $('#fileMeta').textContent += ` · ${data.slide_count} 页幻灯片，可导出讲解视频`;
+  }
+
+  function renderSlideScripts() {
+    const panel = $('#slideScriptsPanel');
+    const list = $('#slideScriptsList');
+    const count = $('#slideScriptsCount');
+    if (!panel || !list) return;
+    const slides = state.pptxSlides || [];
+    if (!slides.length) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    if (count) count.textContent = `${slides.length} 页`;
+    list.innerHTML = '';
+    slides.forEach((s, idx) => {
+      const pageNo = String(s.index || idx + 1);
+      const wrap = document.createElement('div');
+      wrap.className = 'slide-script-item';
+      wrap.innerHTML = `
+        <div class="slide-script-label">第 ${escapeHtml(pageNo)} 页 · ${escapeHtml(s.title || '无标题')}</div>
+        <textarea class="slide-script-input" data-slide="${escapeHtml(pageNo)}" placeholder="该页无讲稿（将按空页时长停留）">${escapeHtml(state.slideOverrides[pageNo] !== undefined ? state.slideOverrides[pageNo] : (s.script || ''))}</textarea>`;
+      wrap.querySelector('textarea').addEventListener('input', (ev) => {
+        state.slideOverrides[pageNo] = ev.target.value;
+      });
+      list.appendChild(wrap);
+    });
   }
 
   function renderVideoCapabilities(cap) {
@@ -3276,6 +3361,7 @@
       resolution: $('#videoResolution').value,
       transition: $('#videoTransition').value,
       subtitle_mode: $('#videoSubtitleMode').value,
+      subtitle_style: $('#videoSubtitleStyle')?.value || 'classic',
       slide_pause_ms: Number($('#videoSlidePause').value || 1000),
       pptx_mode: state.pptxMode,
     };
@@ -3290,6 +3376,8 @@
       source_name: state.lastFileBase,
       bgm: collectBgmConfig(),
       loudnorm: $('#bgmLoudnormToggle').checked,
+      use_pronunciation_dict: $('#pronEnabledToggle')?.checked !== false,
+      slide_overrides: state.slideOverrides || {},
     };
     try {
       const data = await api('/api/video/synthesize-pptx', {
@@ -3375,6 +3463,7 @@
     initDesktop();
     initV23();
     initV24();
+    initV25();
   }
 
   /* ============================================================
@@ -3468,7 +3557,13 @@
       } catch (_) { /* ignore storage errors */ }
       refreshEditorHighlight();
     });
-    textArea.addEventListener('input', refreshEditorHighlight);
+    textArea.addEventListener('input', () => {
+      clearTimeout(state.highlightTimer);
+      state.highlightTimer = setTimeout(() => {
+        refreshEditorHighlight();
+        updateTagDiagnostics();
+      }, 55);
+    });
     textArea.addEventListener('scroll', () => {
       backdrop.scrollTop = textArea.scrollTop;
       backdrop.scrollLeft = textArea.scrollLeft;
@@ -3492,12 +3587,32 @@
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${cs}`;
   }
 
+  function cloneSubtitleLines(lines) {
+    return (lines || []).map((l) => ({ start: l.start, end: l.end, text: l.text }));
+  }
+
+  function updateSubtitleUndoButtons() {
+    const undoBtn = $('#subtitleUndoBtn');
+    const redoBtn = $('#subtitleRedoBtn');
+    if (undoBtn) undoBtn.disabled = !(state.subtitleUndoStack && state.subtitleUndoStack.length);
+    if (redoBtn) redoBtn.disabled = !(state.subtitleRedoStack && state.subtitleRedoStack.length);
+  }
+
+  function pushSubtitleUndo() {
+    state.subtitleUndoStack = state.subtitleUndoStack || [];
+    state.subtitleUndoStack.push(cloneSubtitleLines(state.subtitleLines));
+    if (state.subtitleUndoStack.length > 30) state.subtitleUndoStack.shift();
+    state.subtitleRedoStack = [];
+    updateSubtitleUndoButtons();
+  }
+
   function renderSubtitleEditor() {
     const list = $('#subtitleEditorList');
     const meta = $('#subtitleEditorMeta');
     if (!list) return;
     const lines = state.subtitleLines || [];
     if (meta) meta.textContent = `共 ${lines.length} 条 · 点击时间戳跳转试听`;
+    updateSubtitleUndoButtons();
     if (!lines.length) {
       list.innerHTML = '<div class="empty-state" style="padding:18px 8px;">暂无可编辑的字幕行</div>';
       return;
@@ -3507,13 +3622,33 @@
       const row = document.createElement('div');
       row.className = 'sub-row' + (idx === state.activeSubtitleIndex ? ' active' : '');
       row.innerHTML = `
+        <button class="sub-nudge" data-op="nudge-minus" type="button" title="提前 0.1 秒">-0.1</button>
         <button class="sub-time" type="button" title="跳转到此处播放">${formatSubClock(line.start)}</button>
+        <button class="sub-nudge" data-op="nudge-plus" type="button" title="延后 0.1 秒">+0.1</button>
         <input class="sub-text" type="text" value="${escapeHtml(line.text)}" aria-label="第 ${idx + 1} 行字幕" />
         <span class="sub-ops">
           <button class="sub-op" data-op="split" type="button" title="拆分成两行">✂</button>
           <button class="sub-op" data-op="merge" type="button" title="并入下一行"${idx === lines.length - 1 ? ' disabled' : ''}>⇣</button>
           <button class="sub-op danger" data-op="del" type="button" title="删除该行">✕</button>
         </span>`;
+      row.querySelector('[data-op="nudge-minus"]').addEventListener('click', () => {
+        pushSubtitleUndo();
+        const delta = -100;
+        const start = Math.max(0, Math.round((line.start || 0) + delta));
+        const end = Math.max(start + 100, Math.round((line.end || start + 100) + delta));
+        state.subtitleLines[idx].start = start;
+        state.subtitleLines[idx].end = end;
+        renderSubtitleEditor();
+      });
+      row.querySelector('[data-op="nudge-plus"]').addEventListener('click', () => {
+        pushSubtitleUndo();
+        const delta = 100;
+        const start = Math.max(0, Math.round((line.start || 0) + delta));
+        const end = Math.max(start + 100, Math.round((line.end || start + 100) + delta));
+        state.subtitleLines[idx].start = start;
+        state.subtitleLines[idx].end = end;
+        renderSubtitleEditor();
+      });
       row.querySelector('.sub-time').addEventListener('click', () => {
         const media = getActiveMediaPlayer();
         if (media) {
@@ -3521,12 +3656,16 @@
           media.play().catch(() => {});
         }
       });
+      row.querySelector('.sub-text').addEventListener('change', () => {
+        pushSubtitleUndo();
+      });
       row.querySelector('.sub-text').addEventListener('input', (ev) => {
         state.subtitleLines[idx].text = ev.target.value;
       });
       row.querySelector('[data-op="split"]').addEventListener('click', () => {
         const txt = String(line.text || '').trim();
         if (txt.length < 2) return;
+        pushSubtitleUndo();
         const mid = Math.floor(txt.length / 2);
         const start = Math.max(0, Math.round(line.start || 0));
         const end = Math.max(start + 2, Math.round(line.end || start + 2));
@@ -3538,6 +3677,7 @@
       });
       row.querySelector('[data-op="merge"]').addEventListener('click', () => {
         if (idx >= state.subtitleLines.length - 1) return;
+        pushSubtitleUndo();
         const next = state.subtitleLines[idx + 1];
         state.subtitleLines.splice(idx, 2, {
           start: line.start,
@@ -3551,6 +3691,7 @@
           toast('至少需要保留一条字幕', true);
           return;
         }
+        pushSubtitleUndo();
         state.subtitleLines.splice(idx, 1);
         renderSubtitleEditor();
       });
@@ -3659,6 +3800,155 @@
     initHistoryTools();
   }
 
+  /* ============================================================
+     V2.5：快捷标签栏 / 实时语法诊断 / 字幕精校工具条（偏移/替换/撤销）
+     ============================================================ */
+  function diagnoseControlTags(rawText) {
+    const text = String(rawText || '');
+    const issues = [];
+    const pairs = [
+      { name: '连读', open: /\[\s*连读\s*\]/g, close: /\[\s*\/\s*连读\s*\]/g },
+      { name: '强调', open: /\[\s*强调\s*\]/g, close: /\[\s*\/\s*强调\s*\]/g },
+    ];
+    pairs.forEach(({ name, open, close }) => {
+      const opens = [];
+      let m;
+      while ((m = open.exec(text)) !== null) opens.push(m.index);
+      const closes = [];
+      while ((m = close.exec(text)) !== null) closes.push(m.index);
+      if (opens.length > closes.length) {
+        issues.push({ pos: opens[opens.length - 1], message: `存在未闭合的 [${name}] 标签` });
+      } else if (closes.length > opens.length) {
+        issues.push({ pos: closes[0], message: `存在多余的 [/${name}] 标签` });
+      }
+    });
+    return issues;
+  }
+
+  function updateTagDiagnostics() {
+    const badge = $('#diagBadge');
+    if (!badge || !textArea) return;
+    const issues = diagnoseControlTags(textArea.value || '');
+    state.lastDiagnostics = issues;
+    if (!issues.length) {
+      badge.classList.add('hidden');
+      badge.textContent = '';
+      return;
+    }
+    badge.classList.remove('hidden');
+    badge.textContent = `⚠ ${issues.length} 处标签提示`;
+    badge.title = issues.map((i) => i.message).join('；') + '（点击跳转定位）';
+  }
+
+  function initTagQuickbar() {
+    const bar = $('#tagQuickbar');
+    const badge = $('#diagBadge');
+    if (bar && textArea) {
+      bar.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button');
+        if (!btn) return;
+        const start = textArea.selectionStart || 0;
+        const end = textArea.selectionEnd || 0;
+        const val = textArea.value || '';
+        if (btn.dataset.insert) {
+          const token = btn.dataset.insert;
+          textArea.setRangeText(token, start, end, 'end');
+          textArea.focus();
+          textArea.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (btn.dataset.wrapOpen && btn.dataset.wrapClose) {
+          const selected = val.slice(start, end);
+          const wrapped = `${btn.dataset.wrapOpen}${selected || '文本'}${btn.dataset.wrapClose}`;
+          textArea.setRangeText(wrapped, start, end, 'end');
+          textArea.focus();
+          textArea.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+    }
+    if (badge && textArea) {
+      badge.addEventListener('click', () => {
+        const first = (state.lastDiagnostics || [])[0];
+        if (!first) return;
+        textArea.focus();
+        textArea.setSelectionRange(first.pos, first.pos);
+        toast(first.message);
+      });
+    }
+    updateTagDiagnostics();
+  }
+
+  function initSubtitleToolsV25() {
+    const undoBtn = $('#subtitleUndoBtn');
+    const redoBtn = $('#subtitleRedoBtn');
+    const shiftBtn = $('#subShiftBtn');
+    const shiftInput = $('#subShiftInput');
+    const replaceBtn = $('#subReplaceBtn');
+    const findInput = $('#subFindInput');
+    const replaceInput = $('#subReplaceInput');
+
+    if (undoBtn) {
+      undoBtn.addEventListener('click', () => {
+        if (!state.subtitleUndoStack || !state.subtitleUndoStack.length) return;
+        state.subtitleRedoStack = state.subtitleRedoStack || [];
+        state.subtitleRedoStack.push(cloneSubtitleLines(state.subtitleLines));
+        state.subtitleLines = state.subtitleUndoStack.pop();
+        renderSubtitleEditor();
+      });
+    }
+    if (redoBtn) {
+      redoBtn.addEventListener('click', () => {
+        if (!state.subtitleRedoStack || !state.subtitleRedoStack.length) return;
+        state.subtitleUndoStack = state.subtitleUndoStack || [];
+        state.subtitleUndoStack.push(cloneSubtitleLines(state.subtitleLines));
+        state.subtitleLines = state.subtitleRedoStack.pop();
+        renderSubtitleEditor();
+      });
+    }
+    if (shiftBtn && shiftInput) {
+      shiftBtn.addEventListener('click', () => {
+        const sec = parseFloat(shiftInput.value);
+        if (!Number.isFinite(sec) || sec === 0) return;
+        const deltaMs = Math.round(sec * 1000);
+        pushSubtitleUndo();
+        state.subtitleLines = (state.subtitleLines || []).map((l) => {
+          const start = Math.max(0, Math.round((l.start || 0) + deltaMs));
+          const dur = Math.max(100, Math.round((l.end || l.start + 100) - (l.start || 0)));
+          return { start, end: start + dur, text: l.text };
+        });
+        renderSubtitleEditor();
+        toast(`已整体偏移 ${sec > 0 ? '+' : ''}${sec}s`);
+      });
+    }
+    if (replaceBtn && findInput && replaceInput) {
+      replaceBtn.addEventListener('click', () => {
+        const find = findInput.value;
+        if (!find) return;
+        const rep = replaceInput.value || '';
+        let count = 0;
+        const next = (state.subtitleLines || []).map((l) => {
+          const txt = String(l.text || '');
+          if (txt.includes(find)) {
+            count += txt.split(find).length - 1;
+            return { ...l, text: txt.split(find).join(rep) };
+          }
+          return l;
+        });
+        if (!count) {
+          toast(`未找到「${find}」`);
+          return;
+        }
+        pushSubtitleUndo();
+        state.subtitleLines = next;
+        renderSubtitleEditor();
+        toast(`已替换 ${count} 处`);
+      });
+    }
+  }
+
+  function initV25() {
+    initTagQuickbar();
+    initSubtitleToolsV25();
+  }
+
   function initV23() {
     // AI 工作台
     $('#aiRewriteBtn').addEventListener('click', openAiWorkbench);
@@ -3735,7 +4025,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v2.4';
+      $('#versionBadge').textContent = 'v2.5';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -3743,11 +4033,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '2.4'} 桌面版` : `v${info.app_version || '2.4'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '2.5'} 桌面版` : `v${info.app_version || '2.5'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.4.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '2.5.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
