@@ -2734,3 +2734,76 @@ html[data-theme="dark"] .drawer-mask { background: rgba(2, 6, 23, 0.62); backdro
   .brand-en, .brand-sep { display: none; }
   .engine-pill-btn span { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
 }
+
+
+/* ============================================================
+   V3.3.0：读音体检 / 声波视频 / 分段精修 / 角色表 / 链接直采样式
+   ============================================================ */
+.import-top-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.import-top-row .dropzone { flex: 1 1 auto; min-width: 0; }
+
+#masteringPresetSelect,
+#introJingleSelect,
+#outroJingleSelect {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  padding: 7px 9px;
+  font-size: 12.5px;
+}
+
+.inspect-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inspect-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+.inspect-main { flex: 1 1 auto; min-width: 0; }
+.inspect-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.inspect-term { font-weight: 600; font-size: 13.5px; color: var(--text); }
+.inspect-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.inspect-tag.covered { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.inspect-desc { font-size: 12px; color: var(--text-sub); line-height: 1.5; }
+.inspect-ctx { font-size: 11.5px; color: var(--text-mute); margin-top: 2px; }
+.inspect-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.inspect-ops input,
+.inspect-ops select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}

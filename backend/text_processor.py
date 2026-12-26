@@ -149,6 +149,10 @@ _DIRECTIVE_RE = r"""
         (?P<d_voicekw> 声音 | 音色 | 角色 | 播音员 | 主播 | voice | speaker )
         \s* [：:=]? \s*
         (?P<d_voiceval> [^\[\]［］【】]{1,40}? )
+      | # V3.3.0 文中音效标签：[音效:叮咚] / [sfx:whoosh]
+        (?P<d_sfxkw> 音效 | sfx )
+        \s* [：:=]? \s*
+        (?P<d_sfxval> [^\[\]［］【】]{1,24}? )
       | # 语气预设
         (?P<d_tonekw> 语气 | 语调 | 情绪 | 情感 | tone | emotion )
         \s* [：:=]? \s*
@@ -1463,15 +1467,32 @@ def build_segments(
                 trim_leading_space = False
                 join_pending = False
             else:  # directive
-                carry_join = tight_flag
-                flush(tight=tight_flag)
-                join_pending = carry_join
-                _apply_directive(
-                    payload, ctx, stack, soft_wrap_mode=soft_wrap_mode
-                )
-                tight_flag = False
-                trim_leading_weak = False
-                trim_leading_space = False
+                sfx_val = (payload.groupdict().get("d_sfxval") or "").strip()
+                if sfx_val:
+                    flush(tight=False)
+                    segments.append(
+                        Segment(
+                            type="sfx",
+                            text=sfx_val,
+                            chapter_index=chapter_index,
+                            chapter_title=chapter_title,
+                        )
+                    )
+                    last_was_pause = False
+                    tight_flag = False
+                    trim_leading_weak = False
+                    trim_leading_space = False
+                    join_pending = False
+                else:
+                    carry_join = tight_flag
+                    flush(tight=tight_flag)
+                    join_pending = carry_join
+                    _apply_directive(
+                        payload, ctx, stack, soft_wrap_mode=soft_wrap_mode
+                    )
+                    tight_flag = False
+                    trim_leading_weak = False
+                    trim_leading_space = False
 
         end_join = bool(tight_flag or flow_active)
         flush(tight=end_join)

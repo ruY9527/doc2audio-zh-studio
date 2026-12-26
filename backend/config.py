@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 APP_VERSION = VERSION
 
 

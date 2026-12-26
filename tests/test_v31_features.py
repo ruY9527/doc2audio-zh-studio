@@ -143,5 +143,5 @@ class TestV31DispatchAndCloning:
         assert "engBodyTemplate" in js
         assert "doc2audio:engine-changed" in js
         assert "doc2audio:engine-changed" in app_js
-        assert config.VERSION == "3.2.0"
-        assert app.version == "3.2.0"
+        assert config.VERSION == "3.3.0"
+        assert app.version == "3.3.0"

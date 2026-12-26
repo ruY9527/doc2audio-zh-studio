@@ -283,9 +283,16 @@ async def synthesize_segments(
     on_progress: Optional[ProgressCb] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     collect_timing: bool = False,
+    use_cache: bool = True,
+    cache_stats_out: Optional[Dict[str, int]] = None,
 ) -> Dict[int, SynthesisResult]:
-    """受控并发合成多段文本，返回 ``{segment_idx: SynthesisResult}``。"""
+    """受控并发合成多段文本，返回 ``{segment_idx: SynthesisResult}``。
+
+    V3.3.0：默认开启段落级内容寻址缓存（``use_cache=True``），命中缓存的段落
+    直接复用音频与 WordBoundary 边界事件，仅对改动段落调用语音引擎。
+    """
     from .engines import engine_registry, load_engine_settings
+    from .segment_cache import compute_segment_key, segment_cache
     from .voice_cloning import voice_cloning_manager
 
     out_dir = Path(out_dir)
@@ -296,23 +303,71 @@ async def synthesize_segments(
     engine_cfg = engine_settings["engines"].get(active_id, {})
     cfg_conc = int(engine_cfg.get("concurrency") or concurrency or 1)
     effective_concurrency = max(1, min(int(concurrency), cfg_conc)) if active_id != "edge" else max(1, int(concurrency))
+    model_fp = str(engine_cfg.get("model") or engine_cfg.get("preset") or "")
 
     semaphore = asyncio.Semaphore(effective_concurrency)
     results: Dict[int, SynthesisResult] = {}
     total = len(items)
     done = 0
+    cache_hits = 0
     done_lock = asyncio.Lock()
 
     async def worker(job: SegmentJob) -> None:
-        nonlocal done
+        nonlocal done, cache_hits
         if cancel_check and cancel_check():
             raise SynthesisCancelled()
+        dest = out_dir / f"seg_{job.idx:05d}.mp3"
+        effective_rate = job.rate if job.rate else rate
+        target_voice = job.voice_id or voice_id
+
+        ref_audio: Optional[Path] = None
+        ref_text: Optional[str] = None
+        if active_id != "edge":
+            cloned = voice_cloning_manager.resolve_by_name_or_id(target_voice)
+            if cloned:
+                ref_audio = voice_cloning_manager.sample_path(str(cloned.get("id") or ""))
+                ref_text = str(cloned.get("prompt_text") or "") or None
+
+        cache_key = ""
+        if use_cache:
+            cache_key = compute_segment_key(
+                engine_id=active_id,
+                voice_id=target_voice,
+                rate=effective_rate,
+                volume=job.volume,
+                pitch=job.pitch,
+                text=job.text,
+                ref_audio_path=ref_audio,
+                ref_text=ref_text or "",
+                extra=model_fp,
+            )
+            cached_meta = segment_cache.get(cache_key, dest)
+            if cached_meta is not None:
+                cached_events = [
+                    BoundaryEvent(
+                        offset_ms=int(e.get("offset_ms") or 0),
+                        duration_ms=int(e.get("duration_ms") or 0),
+                        text=str(e.get("text") or ""),
+                    )
+                    for e in (cached_meta.get("events") or [])
+                ]
+                results[job.idx] = SynthesisResult(
+                    path=dest,
+                    events=cached_events if collect_timing else [],
+                    raw_duration_ms=int(cached_meta.get("raw_duration_ms") or 0),
+                    text=job.text,
+                )
+                async with done_lock:
+                    done += 1
+                    cache_hits += 1
+                    current = done
+                if on_progress is not None:
+                    await on_progress(current, total)
+                return
+
         async with semaphore:
             if cancel_check and cancel_check():
                 raise SynthesisCancelled()
-            dest = out_dir / f"seg_{job.idx:05d}.mp3"
-            effective_rate = job.rate if job.rate else rate
-            target_voice = job.voice_id or voice_id
             if active_id == "edge":
                 result = await synthesize_to_file(
                     job.text,
@@ -324,12 +379,6 @@ async def synthesize_segments(
                     collect_timing=collect_timing,
                 )
             else:
-                ref_audio: Optional[Path] = None
-                ref_text: Optional[str] = None
-                cloned = voice_cloning_manager.resolve_by_name_or_id(target_voice)
-                if cloned:
-                    ref_audio = voice_cloning_manager.sample_path(str(cloned.get("id") or ""))
-                    ref_text = str(cloned.get("prompt_text") or "") or None
                 result = await active_engine.synthesize_segment(
                     job.text,
                     target_voice,
@@ -341,6 +390,14 @@ async def synthesize_segments(
                     reference_text=ref_text,
                     collect_timing=collect_timing,
                     cfg=engine_cfg,
+                )
+            if use_cache and cache_key:
+                segment_cache.put(
+                    cache_key,
+                    result.path,
+                    [e.to_dict() for e in result.events],
+                    result.raw_duration_ms,
+                    text=job.text,
                 )
             results[job.idx] = result
             async with done_lock:
@@ -364,6 +421,11 @@ async def synthesize_segments(
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+
+    if cache_stats_out is not None:
+        cache_stats_out["total"] = total
+        cache_stats_out["hits"] = cache_hits
+        cache_stats_out["misses"] = max(0, total - cache_hits)
 
     return results
 

@@ -1453,6 +1453,9 @@
       loudnorm: $('#bgmLoudnormToggle').checked,
       bgm: collectBgmConfig(),
       cover_data_url: $('#exportFormatSelect').value === 'm4b' ? state.coverDataUrl : '',
+      voice_mastering: $('#masteringPresetSelect')?.value || 'raw',
+      intro_id: $('#introJingleSelect')?.value || '',
+      outro_id: $('#outroJingleSelect')?.value || '',
     };
 
     setBusy(true);
@@ -1595,7 +1598,14 @@
 
     setupSubtitles(result);
     setupChapters(result);
-    toast('生成完成，可直接播放或下载');
+    const segBtn = $('#openSegmentStudioBtn');
+    if (segBtn) {
+      const segs = result.segments_preview || [];
+      segBtn.classList.toggle('hidden', !segs.length);
+      if (segs.length) segBtn.textContent = `🧩 分段 (${segs.length})`;
+    }
+    const cacheHits = Number(result.cache_hits || 0);
+    toast(cacheHits > 0 ? `生成完成（⚡ 闪电复用 ${cacheHits} 段缓存）` : '生成完成，可直接播放或下载');
   }
 
   function setupSubtitles(result) {
@@ -2895,7 +2905,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '3.2.0',
+      app_version: '3.3.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -3477,6 +3487,7 @@
     initV24();
     initV25();
     initV32();
+    initV33();
   }
 
   /* ============================================================
@@ -4041,7 +4052,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v3.2';
+      $('#versionBadge').textContent = 'v3.3';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -4049,11 +4060,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '3.2'} 桌面版` : `v${info.app_version || '3.2'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '3.3'} 桌面版` : `v${info.app_version || '3.3'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.2.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.3.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
@@ -4521,6 +4532,361 @@
         if (!closedAny && document.body.classList.contains('focus-mode')) {
           document.body.classList.remove('focus-mode');
         }
+      }
+    });
+  }
+
+  /* ============================================================
+     V3.3.0：增量缓存 / 读音体检 / 母带与片头片尾 / 音效 / 声波视频 / 角色表 / 网页直采
+     ============================================================ */
+  async function loadCacheStatsV33() {
+    const el = $('#cacheStatsText');
+    if (!el) return;
+    try {
+      const data = await api('/api/cache/stats');
+      el.textContent = `${data.count || 0} 段 · ${data.size_mb || 0} MB / ${data.max_mb || 500} MB`;
+    } catch (_) {
+      el.textContent = '暂不可用';
+    }
+  }
+
+  async function loadJinglesV33() {
+    const introSel = $('#introJingleSelect');
+    const outroSel = $('#outroJingleSelect');
+    if (!introSel || !outroSel) return;
+    try {
+      const data = await api('/api/jingles');
+      const items = data.items || [];
+      const curIntro = introSel.value;
+      const curOutro = outroSel.value;
+      const opts = items.map((it) => `<option value="${escapeHtml(it.id)}">${escapeHtml(it.name)} (${it.size_kb}KB)</option>`).join('');
+      introSel.innerHTML = `<option value="">无片头</option>${opts}`;
+      outroSel.innerHTML = `<option value="">无片尾</option>${opts}`;
+      introSel.value = curIntro;
+      outroSel.value = curOutro;
+    } catch (_) { /* ignore */ }
+  }
+
+  async function openPronInspectV33() {
+    const text = (textArea.value || '').trim();
+    if (!text) {
+      toast('请先输入或导入正文再进行读音体检', true);
+      return;
+    }
+    openStudioModal('#pronInspectMask', '#pronInspectModal');
+    const listEl = $('#pronInspectList');
+    const summaryEl = $('#pronInspectSummary');
+    if (listEl) listEl.innerHTML = '<p class="muted">正在扫描正文读音风险…</p>';
+    try {
+      const res = await api('/api/pronunciation/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, use_pronunciation_dict: $('#pronEnabledToggle')?.checked ?? true }),
+      });
+      if (summaryEl) {
+        summaryEl.textContent = `共发现 ${res.total} 项（待处理 ${res.uncovered} · 已覆盖 ${res.covered}）`;
+      }
+      const items = res.items || [];
+      if (!items.length) {
+        listEl.innerHTML = '<div class="empty-state">🎉 体检通过！未发现明显多音字、缩写或符号读音风险。</div>';
+        return;
+      }
+      listEl.innerHTML = items.map((it, idx) => `
+        <div class="inspect-card" data-inspect-idx="${idx}">
+          <div class="inspect-main">
+            <div class="inspect-head">
+              <span class="inspect-term">${escapeHtml(it.term)}</span>
+              <span class="inspect-tag${it.covered ? ' covered' : ''}">${escapeHtml(it.category_label)}${it.covered ? ' · 已生效' : ''}</span>
+              <span class="muted">出现 ${it.count} 次</span>
+            </div>
+            <div class="inspect-desc">${escapeHtml(it.reason)}</div>
+            <div class="inspect-ctx">${escapeHtml(it.context)}</div>
+          </div>
+          <div class="inspect-ops">
+            <input type="text" class="inspect-rep-input" value="${escapeHtml(it.suggestion || '')}" placeholder="替换读法" style="width:110px;" />
+            <button type="button" class="btn btn-primary btn-xs" data-add-dict="${escapeHtml(it.term)}">${it.covered ? '更新词典' : '加入词典'}</button>
+          </div>
+        </div>
+      `).join('');
+      listEl.querySelectorAll('button[data-add-dict]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const card = btn.closest('.inspect-card');
+          const source = btn.dataset.addDict;
+          const replacement = (card?.querySelector('.inspect-rep-input')?.value || '').trim();
+          if (!replacement) {
+            toast('请填写替换读法', true);
+            return;
+          }
+          try {
+            await api('/api/pronunciation/rules', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ source, replacement, category: '体检纠偏', enabled: true }),
+            });
+            toast(`已将「${source} → ${replacement}」加入读音词典`);
+            loadPronRules();
+            openPronInspectV33();
+          } catch (err) {
+            toast('加入词典失败：' + err.message, true);
+          }
+        });
+      });
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<p class="danger-text">扫描失败：${escapeHtml(err.message || '未知错误')}</p>`;
+    }
+  }
+
+  function openSegmentStudioV33() {
+    const res = state.currentResult;
+    const segs = (res && res.segments_preview) || [];
+    if (!segs.length) {
+      toast('暂无分段明细，请先完成一次音频生成', true);
+      return;
+    }
+    const meta = $('#segmentStudioMeta');
+    if (meta) {
+      meta.textContent = `共 ${segs.length} 段${res.cache_hits ? ` · 本次命中缓存 ${res.cache_hits} 段` : ''}`;
+    }
+    const listEl = $('#segmentStudioList');
+    if (listEl) {
+      listEl.innerHTML = segs.map((s) => `
+        <div class="inspect-card">
+          <div class="inspect-main">
+            <div class="inspect-head">
+              <span class="inspect-term">第 ${s.index + 1} 段</span>
+              <span class="inspect-tag">${escapeHtml(s.voice_id || '')}</span>
+              <span class="muted">${Number(s.rate || 1).toFixed(2)}x</span>
+            </div>
+            <div class="inspect-desc">${escapeHtml(s.text || '')}</div>
+          </div>
+          <div class="inspect-ops">
+            <button type="button" class="btn btn-soft btn-xs" data-seg-locate="${escapeHtml((s.text || '').slice(0, 18))}">定位正文</button>
+          </div>
+        </div>
+      `).join('');
+      listEl.querySelectorAll('button[data-seg-locate]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const needle = btn.dataset.segLocate || '';
+          const pos = (textArea.value || '').indexOf(needle);
+          closeStudioModal('#segmentStudioMask', '#segmentStudioModal');
+          if (pos >= 0) {
+            textArea.focus();
+            textArea.setSelectionRange(pos, pos + needle.length);
+            toast('已定位到正文对应位置，修改后再次生成将自动复用未改动段落缓存');
+          }
+        });
+      });
+    }
+    openStudioModal('#segmentStudioMask', '#segmentStudioModal');
+  }
+
+  function openCastBoardV33() {
+    const text = textArea.value || '';
+    const matches = Array.from(text.matchAll(/[\[［【]\s*(?:声音|音色|角色|播音员|voice|speaker)\s*[：:=]?\s*([^\[\]［］【】]{1,32}?)\s*[\]］】]/gi));
+    const counts = new Map();
+    matches.forEach((m) => {
+      const name = (m[1] || '').trim();
+      if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    });
+    const listEl = $('#castBoardList');
+    if (!listEl) return;
+    if (!counts.size) {
+      listEl.innerHTML = '<div class="empty-state">当前正文未检测到 [声音:角色名] 标签。<br/>你可以先在工具栏点「🎭 角色」或点击空态「🎙 双人播客」示例。</div>';
+    } else {
+      const allVoices = [
+        ...(state.voices || []).map((v) => v.name),
+        ...(state.clonedVoices || []).map((v) => v.name),
+      ];
+      listEl.innerHTML = Array.from(counts.entries()).map(([roleName, cnt]) => `
+        <div class="inspect-card" data-cast-from="${escapeHtml(roleName)}">
+          <div class="inspect-main">
+            <div class="inspect-head">
+              <span class="inspect-term">${escapeHtml(roleName)}</span>
+              <span class="inspect-tag">出现 ${cnt} 处</span>
+            </div>
+            <div class="inspect-desc">将该角色标签全局替换为指定音色：</div>
+          </div>
+          <div class="inspect-ops">
+            <select class="cast-target-select">
+              <option value="">保持不变</option>
+              ${allVoices.map((vn) => `<option value="${escapeHtml(vn)}">${escapeHtml(vn)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      `).join('');
+    }
+    openStudioModal('#castBoardMask', '#castBoardModal');
+  }
+
+  function applyCastBoardV33() {
+    let text = textArea.value || '';
+    let changed = 0;
+    $$('#castBoardList .inspect-card').forEach((card) => {
+      const from = card.dataset.castFrom || '';
+      const to = card.querySelector('.cast-target-select')?.value || '';
+      if (!from || !to || from === to) return;
+      const re = new RegExp(`([\\[［【]\\s*(?:声音|音色|角色|播音员|voice|speaker)\\s*[：:=]?\\s*)${from.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}(\\s*[\\]］】])`, 'gi');
+      const next = text.replace(re, `$1${to}$2`);
+      if (next !== text) {
+        text = next;
+        changed += 1;
+      }
+    });
+    if (changed > 0) {
+      textArea.value = text;
+      textArea.dispatchEvent(new Event('input', { bubbles: true }));
+      updateStats();
+      toast(`已全局替换 ${changed} 个角色的音色标签`);
+    }
+    closeStudioModal('#castBoardMask', '#castBoardModal');
+  }
+
+  function initV33() {
+    // 1. 音效快捷插入
+    $('#sfxQuickRow')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-sfx-insert]');
+      if (!btn) return;
+      insertAtCursor(`[音效:${btn.dataset.sfxInsert}]`);
+      $('#rhythmMenu')?.classList.add('hidden');
+    });
+
+    // 2. 读音体检
+    $('#pronInspectBtn')?.addEventListener('click', openPronInspectV33);
+    $('#closePronInspect')?.addEventListener('click', () => closeStudioModal('#pronInspectMask', '#pronInspectModal'));
+    $('#pronInspectMask')?.addEventListener('click', () => closeStudioModal('#pronInspectMask', '#pronInspectModal'));
+
+    // 3. 分段缓存统计与清空 + 片头片尾库加载
+    loadCacheStatsV33();
+    loadJinglesV33();
+    $('#aboutBtn')?.addEventListener('click', loadCacheStatsV33);
+    $('#clearCacheBtn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/cache', { method: 'DELETE' });
+        toast(`已清空分段缓存（移除 ${res.removed_files || 0} 个文件）`);
+        loadCacheStatsV33();
+      } catch (err) {
+        toast('清空缓存失败：' + err.message, true);
+      }
+    });
+    $('#jingleUploadBtn')?.addEventListener('click', () => $('#jingleFileInput')?.click());
+    $('#jingleFileInput')?.addEventListener('change', async (ev) => {
+      const file = (ev.target.files || [])[0];
+      if (!file) return;
+      const form = new FormData();
+      form.append('file', file);
+      form.append('name', file.name.replace(/\.[^.]+$/, ''));
+      try {
+        await api('/api/jingles/upload', { method: 'POST', body: form });
+        toast('片头/片尾音频上传成功');
+        loadJinglesV33();
+      } catch (err) {
+        toast('上传失败：' + err.message, true);
+      }
+      ev.target.value = '';
+    });
+
+    // 4. 分段精修工作台
+    $('#openSegmentStudioBtn')?.addEventListener('click', openSegmentStudioV33);
+    $('#closeSegmentStudio')?.addEventListener('click', () => closeStudioModal('#segmentStudioMask', '#segmentStudioModal'));
+    $('#segmentStudioMask')?.addEventListener('click', () => closeStudioModal('#segmentStudioMask', '#segmentStudioModal'));
+
+    // 5. 声波图文视频工作台
+    const closeWave = () => closeStudioModal('#waveVideoMask', '#waveVideoModal');
+    $('#openWaveVideoBtn')?.addEventListener('click', () => {
+      const res = state.currentResult;
+      if (!res || !res.audio_filename) {
+        toast('请先生成一段音频后再导出声波视频', true);
+        return;
+      }
+      const titleInput = $('#waveTitleInput');
+      if (titleInput && !titleInput.value.trim()) {
+        titleInput.value = (res.filename || res.audio_filename || '').replace(/\.[^.]+$/, '');
+      }
+      $('#waveVideoResult')?.classList.add('hidden');
+      openStudioModal('#waveVideoMask', '#waveVideoModal');
+    });
+    $('#closeWaveVideo')?.addEventListener('click', closeWave);
+    $('#waveVideoCancelBtn')?.addEventListener('click', closeWave);
+    $('#waveVideoMask')?.addEventListener('click', closeWave);
+    $('#waveVideoStartBtn')?.addEventListener('click', async () => {
+      const res = state.currentResult;
+      if (!res || !res.audio_filename) return;
+      const btn = $('#waveVideoStartBtn');
+      const box = $('#waveVideoResult');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在渲染 MP4…';
+      try {
+        const out = await api('/api/video/synthesize-waveform', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audio_filename: res.audio_filename,
+            srt_filename: (res.subtitles && res.subtitles.srt) || '',
+            title: ($('#waveTitleInput')?.value || '').trim() || res.filename || '中文语音工坊',
+            aspect: $('#waveAspectSelect')?.value || '16:9',
+            theme: $('#waveThemeSelect')?.value || 'tech_blue',
+            wave_style: $('#waveStyleSelect')?.value || 'cline',
+            burn_subtitles: !!$('#waveBurnSubToggle')?.checked,
+          }),
+        });
+        if (box) {
+          box.classList.remove('hidden');
+          box.innerHTML = `✅ 渲染完成！<a href="${out.download_url}" download="${escapeHtml(out.video_filename)}">⬇ 下载 ${escapeHtml(out.video_filename)}</a>`;
+        }
+        toast('声波图文视频渲染完成！');
+      } catch (err) {
+        toast('声波视频渲染失败：' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🎬 开始渲染声波视频';
+      }
+    });
+
+    // 6. 角色表编排
+    const closeCast = () => closeStudioModal('#castBoardMask', '#castBoardModal');
+    $('#castBoardBtn')?.addEventListener('click', () => {
+      $('#editorMoreMenu')?.classList.add('hidden');
+      openCastBoardV33();
+    });
+    $('#closeCastBoard')?.addEventListener('click', closeCast);
+    $('#castBoardCancelBtn')?.addEventListener('click', closeCast);
+    $('#castBoardMask')?.addEventListener('click', closeCast);
+    $('#castBoardApplyBtn')?.addEventListener('click', applyCastBoardV33);
+
+    // 7. 网页链接正文直采
+    const closeClip = () => closeStudioModal('#clipUrlMask', '#clipUrlModal');
+    $('#clipUrlBtn')?.addEventListener('click', () => openStudioModal('#clipUrlMask', '#clipUrlModal'));
+    $('#closeClipUrl')?.addEventListener('click', closeClip);
+    $('#clipUrlCancelBtn')?.addEventListener('click', closeClip);
+    $('#clipUrlMask')?.addEventListener('click', closeClip);
+    $('#clipUrlConfirmBtn')?.addEventListener('click', async () => {
+      const url = ($('#clipUrlInput')?.value || '').trim();
+      if (!url) {
+        toast('请输入网页链接', true);
+        return;
+      }
+      const btn = $('#clipUrlConfirmBtn');
+      btn.disabled = true;
+      btn.textContent = '正在提取…';
+      try {
+        const data = await api('/api/clip-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        textArea.value = data.text || '';
+        textArea.dispatchEvent(new Event('input', { bubbles: true }));
+        if (data.suggested_name && $('#filenameInput')) {
+          $('#filenameInput').value = data.suggested_name;
+        }
+        updateStats();
+        closeClip();
+        toast(`已从网页提取 ${data.char_count || 0} 字正文`);
+      } catch (err) {
+        toast(err.message || '网页提取失败', true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '提取正文';
       }
     });
   }

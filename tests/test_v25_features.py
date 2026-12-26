@@ -76,7 +76,7 @@ class TestV25FrontendAndReleaseWiring:
             'id="subShiftInput"',
             'id="subFindInput"',
             'id="subReplaceInput"',
-            "?v=3.2.0",
+            "?v=3.3.0",
         ):
             assert hook in html, f"frontend/index.html 缺少 {hook}"
 
@@ -95,11 +95,11 @@ class TestV25FrontendAndReleaseWiring:
         assert ".slide-scripts-panel" in css
 
     def test_version_and_docs_synced_250(self):
-        assert config.VERSION == "3.2.0"
-        assert app.version == "3.2.0"
+        assert config.VERSION == "3.3.0"
+        assert app.version == "3.3.0"
         plan = ROOT / "plan" / "2026-12-25_v2.5.0_workflow-subtitle-video-polish-plan.md"
         assert plan.exists()
         releases = (ROOT / "docs" / "data" / "releases.js").read_text(encoding="utf-8")
-        assert releases.index('version: "3.2.0"') < releases.index('version: "3.1.0"')
-        first_block = releases.split('version: "3.2.0"', 1)[1].split('version: "3.1.0"', 1)[0]
+        assert releases.index('version: "3.3.0"') < releases.index('version: "3.2.0"')
+        first_block = releases.split('version: "3.3.0"', 1)[1].split('version: "3.2.0"', 1)[0]
         assert 'tag: "Latest"' in first_block

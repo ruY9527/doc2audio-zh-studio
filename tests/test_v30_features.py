@@ -147,8 +147,8 @@ class TestV30FrontendAndReleaseWiring:
             'id="enginePillBtn"',
             'id="engineModal"',
             'id="cloneUploadForm"',
-            'src="/engines.js?v=3.2.0"',
-            'src="/app.js?v=3.2.0"',
+            'src="/engines.js?v=3.3.0"',
+            'src="/app.js?v=3.3.0"',
         ):
             assert hook in html, f"frontend/index.html 缺少 {hook}"
 
@@ -156,6 +156,6 @@ class TestV30FrontendAndReleaseWiring:
         assert ".clone-form" in css
         assert "/api/engines/active" in js
         assert "/api/cloned-voices" in js
-        assert config.VERSION == "3.2.0"
-        assert app.version == "3.2.0"
+        assert config.VERSION == "3.3.0"
+        assert app.version == "3.3.0"
         assert client.get("/engines.js").status_code == 200

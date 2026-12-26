@@ -256,6 +256,11 @@ class SynthesizeRequest(BaseModel):
     bgm: Optional[Dict[str, Any]] = None
     # V2.3
     cover_data_url: str = ""
+    # V3.3
+    voice_mastering: str = "raw"
+    intro_id: str = ""
+    outro_id: str = ""
+    intro_crossfade_ms: int = 400
 
 
 class BatchStartRequest(BaseModel):
@@ -276,6 +281,11 @@ class BatchStartRequest(BaseModel):
     bgm: Optional[Dict[str, Any]] = None
     # V2.3
     cover_data_url: str = ""
+    # V3.3
+    voice_mastering: str = "raw"
+    intro_id: str = ""
+    outro_id: str = ""
+    intro_crossfade_ms: int = 400
 
 
 class PreviewSelectionRequest(BaseModel):
@@ -970,6 +980,7 @@ async def preview_selection(payload: PreviewSelectionRequest):
             work_dir,
             rate=payload.rate,
             collect_timing=False,
+            use_cache=False,
         )
         audio_paths = {g: results[c] for g, c in path_map.items() if c in results}
         audio, _stats = await asyncio.to_thread(
@@ -1205,6 +1216,10 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
             loudnorm=payload.loudnorm,
             bgm=payload.bgm,
             cover_path=cover_path,
+            voice_mastering=payload.voice_mastering,
+            intro_id=payload.intro_id,
+            outro_id=payload.outro_id,
+            intro_crossfade_ms=payload.intro_crossfade_ms,
         )
     )
     ext = config.export_extension(payload.export_format)
@@ -2218,6 +2233,202 @@ async def cloned_voices_sample(request: Request, voice_id: str):
     if path is None:
         raise HTTPException(status_code=404, detail="参考干声文件不存在。")
     return _stream_file(request, path, download=False, download_name=path.name)
+
+
+# ---------------------------------------------------------------------------
+# V3.3.0：增量缓存 / 读音体检 / 母带预设 / 音效与片头片尾 / 声波视频 / 网页直采
+# ---------------------------------------------------------------------------
+class PronInspectRequest(BaseModel):
+    text: str = ""
+    use_pronunciation_dict: bool = True
+
+
+class WebClipRequest(BaseModel):
+    url: str = ""
+
+
+class WaveformVideoRequest(BaseModel):
+    audio_filename: str = ""
+    srt_filename: str = ""
+    title: str = "中文语音工坊"
+    subtitle_line: str = ""
+    aspect: str = "16:9"
+    theme: str = "tech_blue"
+    wave_style: str = "cline"
+    burn_subtitles: bool = True
+
+
+@app.get("/api/cache/stats")
+async def cache_stats() -> Dict[str, Any]:
+    from .segment_cache import segment_cache
+
+    return segment_cache.stats()
+
+
+@app.delete("/api/cache")
+async def cache_clear() -> Dict[str, Any]:
+    from .segment_cache import segment_cache
+
+    return segment_cache.clear()
+
+
+@app.post("/api/pronunciation/inspect")
+async def pronunciation_inspect(payload: PronInspectRequest) -> Dict[str, Any]:
+    from .pronunciation_inspector import inspect_pronunciation
+
+    return inspect_pronunciation(
+        payload.text or "",
+        use_pronunciation_dict=payload.use_pronunciation_dict,
+    )
+
+
+@app.get("/api/mastering-presets")
+async def mastering_presets() -> Dict[str, Any]:
+    from .audio_merger import VOICE_MASTERING_PRESETS
+
+    return {
+        "presets": [
+            {"id": k, "label": v["label"], "desc": v["desc"]}
+            for k, v in VOICE_MASTERING_PRESETS.items()
+        ]
+    }
+
+
+@app.get("/api/sfx")
+async def sfx_list() -> Dict[str, Any]:
+    from . import sfx as sfx_mod
+
+    return {"items": sfx_mod.list_sfx()}
+
+
+@app.post("/api/sfx/upload")
+async def sfx_upload(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+) -> Dict[str, Any]:
+    from . import sfx as sfx_mod
+
+    data = await file.read()
+    try:
+        item = sfx_mod.save_custom_sfx(name=name, filename=file.filename or "sfx.wav", data=data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"item": item}
+
+
+@app.delete("/api/sfx/{sfx_id}")
+async def sfx_delete(sfx_id: str) -> Dict[str, Any]:
+    from . import sfx as sfx_mod
+
+    if not sfx_mod.delete_custom_sfx(sfx_id):
+        raise HTTPException(status_code=404, detail="自定义音效不存在或不可删除内置音效。")
+    return {"deleted": True, "id": sfx_id}
+
+
+@app.get("/api/sfx/{sfx_id}/preview")
+async def sfx_preview(request: Request, sfx_id: str):
+    from . import sfx as sfx_mod
+
+    path = sfx_mod.resolve_sfx_path(sfx_id)
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404, detail="音效文件不存在。")
+    return _stream_file(request, path, download=False, download_name=path.name)
+
+
+@app.get("/api/jingles")
+async def jingles_list() -> Dict[str, Any]:
+    from . import sfx as sfx_mod
+
+    return {"items": sfx_mod.list_jingles()}
+
+
+@app.post("/api/jingles/upload")
+async def jingles_upload(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+) -> Dict[str, Any]:
+    from . import sfx as sfx_mod
+
+    data = await file.read()
+    try:
+        item = sfx_mod.save_jingle(name=name, filename=file.filename or "jingle.mp3", data=data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"item": item}
+
+
+@app.delete("/api/jingles/{jingle_id}")
+async def jingles_delete(jingle_id: str) -> Dict[str, Any]:
+    from . import sfx as sfx_mod
+
+    if not sfx_mod.delete_jingle(jingle_id):
+        raise HTTPException(status_code=404, detail="片头/片尾音频不存在。")
+    return {"deleted": True, "id": jingle_id}
+
+
+@app.post("/api/video/synthesize-waveform")
+async def synthesize_waveform_video(payload: WaveformVideoRequest) -> Dict[str, Any]:
+    """V3.3.0：基于已有成品音频一键渲染声波图文视频 (.mp4)。"""
+    from . import waveform_video
+
+    safe_audio = Path(payload.audio_filename or "").name
+    if not safe_audio:
+        raise HTTPException(status_code=400, detail="请先生成或指定一段音频文件。")
+    audio_path = config.OUTPUT_DIR / safe_audio
+    if not audio_path.exists():
+        raise HTTPException(status_code=404, detail="找不到对应的音频文件。")
+
+    srt_path: Optional[Path] = None
+    if payload.srt_filename:
+        cand = config.SUBTITLE_DIR / Path(payload.srt_filename).name
+        if cand.exists():
+            srt_path = cand
+    else:
+        auto_srt = config.SUBTITLE_DIR / f"{audio_path.stem}.srt"
+        if auto_srt.exists():
+            srt_path = auto_srt
+
+    safe_title = sanitize_filename(payload.title or audio_path.stem) or "声波视频"
+    out_name = f"{safe_title}_waveform_{int(time.time()) % 100000}.mp4"
+    dest_mp4 = config.VIDEO_DIR / out_name
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(
+            None,
+            lambda: waveform_video.export_waveform_video(
+                audio_path,
+                dest_mp4,
+                title=payload.title or audio_path.stem,
+                subtitle_line=payload.subtitle_line or "",
+                aspect=payload.aspect or "16:9",
+                theme=payload.theme or "tech_blue",
+                wave_style=payload.wave_style or "cline",
+                srt_path=srt_path,
+                burn_subtitles=payload.burn_subtitles,
+            ),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    return {
+        "video_filename": out_name,
+        "video_url": f"/api/videos/{out_name}",
+        "download_url": f"/api/videos/{out_name}?download=1",
+        "aspect": payload.aspect,
+        "theme": payload.theme,
+    }
+
+
+@app.post("/api/clip-url")
+async def clip_url(payload: WebClipRequest) -> Dict[str, Any]:
+    """V3.3.0：网页链接正文直采（内置严格 SSRF 防护）。"""
+    from .web_clipper import WebClipperError, fetch_and_extract_url
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(None, lambda: fetch_and_extract_url(payload.url))
+    except WebClipperError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

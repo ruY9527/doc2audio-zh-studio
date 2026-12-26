@@ -244,6 +244,10 @@ async def render_document(
     loudnorm: bool = False,
     bgm: Optional[Dict[str, Any]] = None,
     cover_path: Optional[Path] = None,
+    voice_mastering: str = "raw",
+    intro_id: str = "",
+    outro_id: str = "",
+    intro_crossfade_ms: int = 400,
 ) -> Tuple[Dict[str, Any], int]:
     """把一份文档渲染成 MP3（可含字幕、可分章），返回 ``(record, 语音块数)``。
 
@@ -303,6 +307,10 @@ async def render_document(
                 loudnorm=loudnorm,
                 bgm=bgm,
                 cover_path=cover_path,
+                voice_mastering=voice_mastering,
+                intro_id=intro_id,
+                outro_id=outro_id,
+                intro_crossfade_ms=intro_crossfade_ms,
             )
             total_segments += child["segment_count"]
             chapter_results.append(
@@ -389,6 +397,10 @@ async def render_document(
         loudnorm=loudnorm,
         bgm=bgm,
         cover_path=cover_path,
+        voice_mastering=voice_mastering,
+        intro_id=intro_id,
+        outro_id=outro_id,
+        intro_crossfade_ms=intro_crossfade_ms,
     )
     total_segments = result["segment_count"]
     record = _build_record(
@@ -416,6 +428,9 @@ async def render_document(
         loudnorm=loudnorm,
         bgm=bgm,
     )
+    record["cache_hits"] = int(result.get("cache_hits") or 0)
+    record["voice_mastering"] = voice_mastering
+    record["segments_preview"] = result.get("segments_preview") or []
     add_history(record)
     report(100, "合成完成")
     return record, total_segments
@@ -444,6 +459,10 @@ async def render_single_track(
     loudnorm: bool = False,
     bgm: Optional[Dict[str, Any]] = None,
     cover_path: Optional[Path] = None,
+    voice_mastering: str = "raw",
+    intro_id: str = "",
+    outro_id: str = "",
+    intro_crossfade_ms: int = 400,
 ) -> Dict[str, Any]:
     """渲染一条音轨（单章或单文件）：合成 → 拼接 → BGM 后期 → 导出 → 字幕。"""
 
@@ -517,6 +536,7 @@ async def render_single_track(
         inner = 10 + int(74 * done / max(1, total))
         report(inner, f"正在合成第 {done}/{total} 段", done, total)
 
+    cache_stats: Dict[str, int] = {}
     synth_results = await synthesize_segments(
         jobs,
         voice_id,
@@ -526,6 +546,7 @@ async def render_single_track(
         on_progress=on_synth,
         cancel_check=cancel_check,
         collect_timing=generate_subtitles,
+        cache_stats_out=cache_stats,
     )
     check_cancel()
 
@@ -549,6 +570,15 @@ async def render_single_track(
     voice_total_ms = duration_ms(audio)
     if voice_total_ms <= 0:
         raise ValueError("合成结果为空音频，请缩短文本或更换播音员后重试。")
+
+    # --- V3.3.0 人声母带 EQ 预设 --------------------------------------------
+    from . import audio_merger as _am, sfx as _sfx
+
+    if voice_mastering and voice_mastering != "raw":
+        report(88, f"正在施加人声母带预设…")
+        audio = await loop.run_in_executor(
+            None, lambda: _am.apply_voice_mastering(audio, voice_mastering)
+        )
 
     # --- BGM 后期：循环 + 淡入淡出 + 闪避 + 响度标准化 ----------------------
     bgm_cfg = config.normalize_bgm_config(bgm)
@@ -582,6 +612,22 @@ async def render_single_track(
             None,
             lambda: normalize_loudness(audio, work_dir=work_dir),
         )
+
+    # --- V3.3.0 片头 / 片尾拼接（字幕自动顺延） ------------------------------
+    intro_path = _sfx.resolve_jingle_path(intro_id) if intro_id else None
+    outro_path = _sfx.resolve_jingle_path(outro_id) if outro_id else None
+    if intro_path or outro_path:
+        report(92, "正在拼接片头/片尾音频…")
+        final_audio, jingle_offset_ms = await loop.run_in_executor(
+            None,
+            lambda: _am.concat_intro_outro(
+                final_audio,
+                intro_path=intro_path,
+                outro_path=outro_path,
+                crossfade_ms=intro_crossfade_ms,
+            ),
+        )
+        intro_ms += jingle_offset_ms
 
     total_ms = duration_ms(final_audio)
     fmt = config.normalize_export_format(export_format)
@@ -635,6 +681,17 @@ async def render_single_track(
                 fmt_key: f"/api/subtitles/{name}" for fmt_key, name in subtitles.items()
             }
 
+    segments_preview = [
+        {
+            "index": idx_j,
+            "text": (j.text or "")[:120],
+            "voice_id": j.voice_id or voice_id,
+            "rate": j.rate,
+            "volume": j.volume,
+            "pitch": j.pitch,
+        }
+        for idx_j, j in enumerate(jobs[:80])
+    ]
     return {
         "audio_filename": audio_filename,
         "audio_url": f"/api/audio/{audio_filename}",
@@ -643,6 +700,8 @@ async def render_single_track(
         "duration_label": _format_ms(total_ms),
         "char_count": sum(effective_char_count(s.text) for s in merged if s.type == "speech"),
         "segment_count": len(jobs),
+        "cache_hits": int(cache_stats.get("hits") or 0),
+        "segments_preview": segments_preview,
         "subtitles": subtitles,
         "subtitle_urls": subtitle_urls,
         "export_format": fmt,
@@ -816,6 +875,10 @@ class TaskManager:
         loudnorm: bool = False,
         bgm: Optional[Dict[str, Any]] = None,
         cover_path: Optional[Path] = None,
+        voice_mastering: str = "raw",
+        intro_id: str = "",
+        outro_id: str = "",
+        intro_crossfade_ms: int = 400,
     ) -> None:
         work_dir = config.TMP_DIR / f"task_{state.task_id}"
         try:
@@ -859,6 +922,10 @@ class TaskManager:
                 loudnorm=loudnorm,
                 bgm=bgm,
                 cover_path=cover_path,
+                voice_mastering=voice_mastering,
+                intro_id=intro_id,
+                outro_id=outro_id,
+                intro_crossfade_ms=intro_crossfade_ms,
             )
             state.total_segments = state.total_segments or seg_count
             self._update(state, status=STAGE_DONE, progress=100, message="合成完成")

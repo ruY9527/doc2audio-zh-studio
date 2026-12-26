@@ -380,6 +380,19 @@ def build_track(
             pause_count += 1
             actual_ms = int(len(piece))
             prev_piece_ms = 0
+        elif seg.type == "sfx":
+            from . import sfx as sfx_mod
+
+            sfx_path = sfx_mod.resolve_sfx_path(seg.text)
+            if not sfx_path or not sfx_path.exists():
+                continue
+            piece = _normalize(load_audio(sfx_path))
+            if len(piece) == 0:
+                continue
+            fade = min(15, max(1, len(piece) // 6))
+            piece = piece.fade_in(fade).fade_out(fade)
+            actual_ms = int(len(piece))
+            prev_piece_ms = 0
         else:
             source = audio_paths.get(idx)
             if source is None:
@@ -946,3 +959,106 @@ def write_silent_wav(path: Path, duration_ms: int = 200) -> Path:
         wf.setframerate(24000)
         wf.writeframes(b"\x00\x00" * frames)
     return path
+
+
+# ---------------------------------------------------------------------------
+# V3.3.0：人声母带 EQ 预设 & 片头/片尾自动拼接
+# ---------------------------------------------------------------------------
+VOICE_MASTERING_PRESETS: Dict[str, Dict[str, str]] = {
+    "raw": {
+        "label": "原声直出",
+        "desc": "保持语音引擎原始音色，不做额外均衡处理",
+        "filter": "",
+    },
+    "podcast_warm": {
+        "label": "🎙 播客暖声",
+        "desc": "低频浑厚温暖 + 轻度动态压缩，适合长音频与播客",
+        "filter": "highpass=f=75,equalizer=f=180:width_type=o:width=1.2:g=2.5,equalizer=f=3200:width_type=o:width=1.4:g=1.5,acompressor=threshold=-20dB:ratio=2.5:attack=15:release=180",
+    },
+    "course_clear": {
+        "label": "📢 课程清晰",
+        "desc": "人声清晰度与存在感提亮，适合培训讲解与汇报",
+        "filter": "highpass=f=90,equalizer=f=2800:width_type=o:width=1.5:g=3.0,equalizer=f=7000:width_type=o:width=1.2:g=-1.5,acompressor=threshold=-18dB:ratio=2.2:attack=10:release=150",
+    },
+    "radio_vintage": {
+        "label": "📻 复古电台",
+        "desc": "经典广播带通音色，适合故事旁白与特色开场",
+        "filter": "highpass=f=300,lowpass=f=3600,acompressor=threshold=-16dB:ratio=3.5:attack=8:release=120",
+    },
+}
+
+
+def apply_voice_mastering(audio, preset: str = "raw"):
+    """使用内置 ffmpeg 管道对人声施加专业 EQ / 压缩预设，失败自动回退原音频。"""
+    key = (preset or "raw").strip().lower()
+    spec = VOICE_MASTERING_PRESETS.get(key)
+    if not spec or not spec.get("filter") or len(audio) == 0:
+        return audio
+
+    AudioSegment = _audio_segment_cls()
+    exe = ensure_ffmpeg()
+    norm = _normalize(audio)
+    raw_pcm = norm.raw_data
+    cmd = [
+        exe,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-f", "s16le",
+        "-ar", str(norm.frame_rate),
+        "-ac", str(norm.channels),
+        "-i", "pipe:0",
+        "-af", spec["filter"],
+        "-f", "s16le",
+        "-acodec", "pcm_s16le",
+        "-ar", str(norm.frame_rate),
+        "-ac", str(norm.channels),
+        "pipe:1",
+    ]
+    try:
+        proc = run_hidden(cmd, input=raw_pcm, capture_output=True, check=False)
+        if proc.returncode == 0 and proc.stdout:
+            return AudioSegment(
+                data=proc.stdout,
+                sample_width=2,
+                frame_rate=norm.frame_rate,
+                channels=norm.channels,
+            )
+    except Exception:
+        pass
+    return audio
+
+
+def concat_intro_outro(
+    audio,
+    *,
+    intro_path: Optional[Path] = None,
+    outro_path: Optional[Path] = None,
+    crossfade_ms: int = 400,
+) -> Tuple[Any, int]:
+    """拼接片头与片尾音频，返回 ``(合并后 AudioSegment, 片头导致的正文时间偏移 ms)``。"""
+    merged = _normalize(audio)
+    intro_offset_ms = 0
+    cf = max(0, min(2000, int(crossfade_ms or 0)))
+
+    if intro_path and Path(intro_path).exists():
+        intro = _normalize(load_audio(Path(intro_path)))
+        if len(intro) > 0:
+            actual_cf = min(cf, len(intro) // 3, len(merged) // 3) if len(merged) > 0 else 0
+            if actual_cf > 20:
+                merged = intro.append(merged, crossfade=actual_cf)
+                intro_offset_ms = max(0, int(len(intro)) - actual_cf)
+            else:
+                merged = intro + merged
+                intro_offset_ms = int(len(intro))
+
+    if outro_path and Path(outro_path).exists():
+        outro = _normalize(load_audio(Path(outro_path)))
+        if len(outro) > 0:
+            actual_cf = min(cf, len(outro) // 3, len(merged) // 3) if len(merged) > 0 else 0
+            if actual_cf > 20:
+                merged = merged.append(outro, crossfade=actual_cf)
+            else:
+                merged = merged + outro
+
+    return merged, intro_offset_ms
