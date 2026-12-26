@@ -4,164 +4,198 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>中文语音工坊 · Doc2Audio</title>
-<link rel="stylesheet" href="/styles.css?v=3.1.0" />
+<link rel="stylesheet" href="/styles.css?v=3.2.0" />
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
     <div class="brand-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
         <path d="M4 10v4M8 6v12M12 8v8M16 4v16M20 9v6" />
       </svg>
     </div>
     <div class="brand-text">
-      <h1>中文语音工坊 · Doc2Audio<span class="version-badge" id="versionBadge">v3.1</span></h1>
+      <h1>中文语音工坊<span class="brand-sep">·</span><span class="brand-en">Doc2Audio</span><span class="version-badge" id="versionBadge">v3.2</span></h1>
       <p>文档与文本转流畅中文音频</p>
     </div>
   </div>
 
   <nav class="mode-switch" id="modeSwitch" role="tablist" aria-label="工作模式">
     <button class="mode-btn active" data-mode="single" role="tab" type="button">单篇精调</button>
-    <button class="mode-btn" data-mode="batch" role="tab" type="button">批量转换</button>
+    <button class="mode-btn" data-mode="batch" role="tab" type="button">批量转换<span class="mode-badge hidden" id="batchNavBadge"></span></button>
   </nav>
 
   <div class="topbar-right">
-    <button class="btn btn-ghost btn-sm" id="enginePillBtn" type="button" title="切换语音引擎与管理真人声音克隆库">
-      <span id="enginePillLabel">⚙ Edge 神经语音</span>
-    </button>
-    <div class="status-pill" id="statusPill" title="语音服务状态">
+    <div class="engine-status-cluster" id="statusPill" title="语音服务状态与引擎切换">
       <span class="dot" id="statusDot"></span>
-      <span id="statusText">正在检测…</span>
+      <span class="status-sr" id="statusText">正在检测…</span>
+      <button class="engine-pill-btn" id="enginePillBtn" type="button" title="切换语音引擎与管理真人声音克隆库">
+        <span id="enginePillLabel">⚙ Edge 神经语音</span>
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
     </div>
-    <button class="btn btn-ghost desktop-only" id="openFolderBtn" type="button" title="用资源管理器打开输出目录">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 17V7.5z"/></svg>
-      📂 输出目录
+
+    <button class="btn btn-ghost btn-sm" id="historyBtn" type="button" title="查看历史记录 (Ctrl+Shift+H)">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+      <span>历史</span>
+      <span class="count-pill" id="historyCount">0</span>
     </button>
-    <button class="btn btn-ghost" id="historyBtn" type="button">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
-      历史记录 (<span id="historyCount">0</span>)
+
+    <button class="icon-btn" id="themeToggleBtn" type="button" title="切换浅色 / 护眼深色模式" aria-label="切换主题">
+      <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+      <svg class="icon-moon hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
     </button>
-    <button class="icon-btn" id="aboutBtn" type="button" title="关于" aria-label="关于">
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.6v.2"/></svg>
-    </button>
+
+    <div class="menu-wrap">
+      <button class="icon-btn" id="topMoreBtn" type="button" title="更多操作（输出目录 / 快捷键 / 关于）" aria-label="更多操作" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
+      </button>
+      <div class="menu menu-right hidden" id="topMoreMenu" role="menu">
+        <button class="menu-item desktop-only" id="openFolderBtn" type="button" role="menuitem">
+          <span>📂 打开输出目录</span>
+        </button>
+        <button class="menu-item" id="shortcutsBtn" type="button" role="menuitem">
+          <span>⌨ 快捷键速查</span><kbd>?</kbd>
+        </button>
+        <div class="menu-sep"></div>
+        <button class="menu-item" id="aboutBtn" type="button" role="menuitem">
+          <span>ℹ 关于与检查更新</span>
+        </button>
+      </div>
+    </div>
   </div>
 </header>
 
 <!-- ==================== 单篇精调 ==================== -->
 <main class="workspace" id="singleView">
-  <!-- 左侧：导入 + 编辑 -->
-  <section class="panel panel-left">
-    <div class="card import-card">
-      <div class="card-head">
-        <h2>文档导入</h2>
-        <button class="link-btn" id="toggleImport" type="button">收起</button>
+  <!-- 左侧：沉浸式稿件舞台 -->
+  <section class="panel panel-left" id="singleLeftPanel">
+    <!-- 全局拖拽覆盖蒙层 -->
+    <div class="global-drop-overlay hidden" id="globalDropOverlay" aria-hidden="true">
+      <div class="global-drop-inner">
+        <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <p>松手即可导入文档或打开 .d2a 工程</p>
+        <span>支持 .docx / .doc / .pptx / .pdf / .txt / .md / .d2a（≤20MB）</span>
       </div>
+    </div>
+
+    <!-- 轻量上下文导入条 -->
+    <div class="import-bar" id="importBar">
       <div class="import-body" id="importBody">
-        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="点击或拖拽上传文档">
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <p class="drop-title">拖拽文件到此处，或<span class="accent">点击选择</span></p>
-          <p class="drop-sub">支持 .docx / .doc / .txt / .md / .pptx / .pdf，单个文件不超过 20MB；也可直接拖入 .d2a 工程文件</p>
+        <div class="dropzone dropzone-compact" id="dropzone" tabindex="0" role="button" aria-label="点击或拖拽上传文档">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span class="drop-title"><span class="accent">导入文档</span>（Word / PPT / PDF / TXT / .d2a）或直接拖入下方</span>
           <input type="file" id="fileInput" accept=".doc,.docx,.txt,.md,.markdown,.pptx,.pdf" hidden />
           <input type="file" id="projectFileInput" accept=".d2a,.json,application/json" hidden />
-        </div>
-
-        <div class="pptx-mode-row hidden" id="pptxModeRow">
-          <span class="pptx-mode-label">PPT 提取方式</span>
-          <div class="segmented segmented-sm" id="pptxModeGroup">
-            <button data-pptx-mode="smart" class="active" type="button" title="有备注读备注，无备注读标题与正文">智能优先备注</button>
-            <button data-pptx-mode="notes_only" type="button" title="只朗读演讲者备注">仅读备注</button>
-            <button data-pptx-mode="slides_and_notes" type="button" title="正文与备注都朗读">正文+备注</button>
-          </div>
         </div>
 
         <div class="file-chip hidden" id="fileChip">
           <span class="file-name" id="fileName"></span>
           <span class="file-meta" id="fileMeta"></span>
-          <button class="link-btn" id="replaceFile" type="button">替换文件</button>
+          <div class="pptx-mode-row hidden" id="pptxModeRow">
+            <div class="segmented segmented-sm" id="pptxModeGroup" title="PPT 提取方式">
+              <button data-pptx-mode="smart" class="active" type="button">智能备注</button>
+              <button data-pptx-mode="notes_only" type="button">仅备注</button>
+              <button data-pptx-mode="slides_and_notes" type="button">正文+备注</button>
+            </div>
+            <button class="btn btn-soft btn-xs hidden" id="openSlideStudioTopBtn" type="button" title="打开宽屏逐页讲稿工作台">📝 逐页讲稿</button>
+          </div>
+          <span class="spacer"></span>
+          <button class="link-btn" id="replaceFile" type="button">替换</button>
           <button class="link-btn danger" id="clearFile" type="button">清空</button>
         </div>
-        <p class="hint" id="importHint">不传文件也可以：直接在下方输入或粘贴中文内容。</p>
+
+        <button class="link-btn hidden" id="toggleImport" type="button">收起</button>
+        <p class="hint hidden" id="importHint">不传文件也可以：直接在下方输入或粘贴中文内容。</p>
       </div>
     </div>
 
+    <!-- 主编辑器卡片 -->
     <div class="card editor-card">
+      <!-- 单行精简主工具栏 -->
       <div class="toolbar">
-        <button class="btn btn-soft" id="cleanBtn" type="button" title="合并异常换行、去空格与页码，并统一停顿标记写法">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 12l4 4L19 6"/></svg>
-          智能清洗
-        </button>
-
-        <button class="btn btn-soft ai-entry" id="aiRewriteBtn" type="button" title="用大模型把书面稿改成口播稿、双人播客或精华速听版">
-          <span class="ai-config-dot" id="aiConfigDot" title="未配置模型接口"></span>
-          ✨ AI 润色
-        </button>
-
-        <label class="switch-group" title="开启后按标题/段落/列表自动插入停顿">
-          <span class="switch">
-            <input type="checkbox" id="autoPauseToggle" checked />
-            <span class="slider"></span>
-          </span>
-          <span class="switch-label">自动按内容停顿</span>
-        </label>
-
-        <button class="btn btn-ghost btn-sm" id="markBtn" type="button" title="把自动识别出的停顿显式标进文本；同时把 [pause]/[break] 统一成 [停顿 X秒]">
-          标出自动停顿
-        </button>
-
-        <button class="btn btn-ghost btn-sm" id="previewSelectionBtn" type="button" disabled
-          title="选中一段文字可快速试听（Ctrl+Shift+P），自动继承前文角色与语气，完整支持 [不停顿]/[连读]">
-          ▶ 试听选中 <span id="selectionCount" class="selection-count"></span>
-        </button>
-
-        <span class="toolbar-divider"></span>
-
-        <div class="menu-wrap">
-          <button class="btn btn-ghost btn-sm" id="roleMenuBtn" type="button" aria-expanded="false" title="插入角色切换标签，后续正文用该播音员朗读">
-            🎭 切换角色
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+        <div class="tool-cluster">
+          <button class="btn btn-soft btn-sm" id="cleanBtn" type="button" title="合并异常换行、去空格与页码，统一停顿标记 (Ctrl+Shift+L)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 12l4 4L19 6"/></svg>
+            智能清洗
           </button>
-          <div class="menu hidden" id="roleMenu" role="menu"></div>
-        </div>
-
-        <div class="menu-wrap">
-          <button class="btn btn-ghost btn-sm" id="toneMenuBtn" type="button" aria-expanded="false" title="局部语速、音量、音高与语气">
-            🎚 语气/语速
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+          <button class="btn btn-soft btn-sm ai-entry" id="aiRewriteBtn" type="button" title="用大模型把书面稿改成口播稿、双人播客或精华速听版">
+            <span class="ai-config-dot" id="aiConfigDot" title="未配置模型接口"></span>
+            ✨ AI 润色
           </button>
-          <div class="menu hidden" id="toneMenu" role="menu"></div>
+          <button class="btn btn-ghost btn-sm" id="previewSelectionBtn" type="button" disabled
+            title="选中一段文字可快速试听 (Ctrl+Shift+P)，自动继承前文角色与语气">
+            ▶ 试听选中 <span id="selectionCount" class="selection-count"></span>
+          </button>
         </div>
 
         <span class="toolbar-divider"></span>
 
-        <div class="rhythm-group" role="group" aria-label="停顿与连读控制">
-          <span class="tool-group-label" title="支持 [停顿 1秒]、[不停顿]、[连读]...[/连读]、[pause]、[break] 等标记">停顿控制</span>
-          <button class="btn btn-chip btn-chip-flow" id="noPauseBtn" type="button"
-            title="光标处插入 [不停顿]；选中文字时点击设为 [连读]...[/连读]，再次点击取消">
-            🔗 不停顿
-          </button>
-          <span class="rhythm-sep" aria-hidden="true"></span>
-          <button class="btn btn-chip" data-pause="0.5" type="button">+0.5秒</button>
-          <button class="btn btn-chip" data-pause="1" type="button">+1秒</button>
-          <button class="btn btn-chip" data-pause="2" type="button">+2秒</button>
-          <button class="btn btn-chip" id="customPauseBtn" type="button">自定义</button>
+        <div class="tool-cluster">
+          <div class="menu-wrap">
+            <button class="btn btn-ghost btn-sm" id="roleMenuBtn" type="button" aria-expanded="false" title="插入角色切换标签">
+              🎭 角色
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="menu hidden" id="roleMenu" role="menu"></div>
+          </div>
+
+          <div class="menu-wrap">
+            <button class="btn btn-ghost btn-sm" id="toneMenuBtn" type="button" aria-expanded="false" title="局部语速、音量、音高与语气">
+              🎚 语气
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="menu hidden" id="toneMenu" role="menu"></div>
+          </div>
+
+          <div class="menu-wrap">
+            <button class="btn btn-ghost btn-sm" id="rhythmMenuBtn" type="button" aria-expanded="false" title="插入停顿、不停顿连读或显式标出自动停顿">
+              ⏱ 停顿/连读
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="menu menu-rhythm hidden" id="rhythmMenu" role="menu">
+              <div class="menu-section-title">快速插入停顿</div>
+              <div class="rhythm-chip-row">
+                <button class="btn btn-chip" data-pause="0.5" type="button">+0.5秒</button>
+                <button class="btn btn-chip" data-pause="1" type="button">+1秒</button>
+                <button class="btn btn-chip" data-pause="2" type="button">+2秒</button>
+                <button class="btn btn-chip" id="customPauseBtn" type="button">自定义…</button>
+              </div>
+              <div class="menu-sep"></div>
+              <button class="menu-item" id="noPauseBtn" type="button" title="光标处插入 [不停顿]；选中文字时设为 [连读]...[/连读]">
+                <span>🔗 不停顿 / 连读包裹</span>
+              </button>
+              <button class="menu-item" id="markBtn" type="button" title="把自动识别出的停顿显式标进文本">
+                <span>📌 标出全部自动停顿</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <span class="spacer"></span>
-        <button class="btn btn-ghost btn-sm" id="pronDictBtn" type="button" title="管理英文缩写与多音字读法；字幕始终保持原文">
-          📖 读音词典 <span class="rule-badge" id="pronDictBadge">0</span>
-        </button>
-        <label class="switch-group mini" title="总开关：关闭后所有读音规则都不生效">
-          <span class="switch">
-            <input type="checkbox" id="pronEnabledToggle" checked />
-            <span class="slider"></span>
-          </span>
-          <span class="switch-label">启用词典</span>
-        </label>
-        <button class="btn btn-ghost btn-sm" id="saveProjectBtn" type="button" title="把正文与全部参数保存为 .d2a 工程文件">💾 保存工程</button>
-        <button class="btn btn-ghost btn-sm" id="openProjectBtn" type="button" title="打开 .d2a 工程文件，还原正文与全部参数">📂 打开工程</button>
-        <button class="btn btn-ghost btn-sm danger-text" id="clearTextBtn" type="button">清空文本</button>
+
+        <div class="tool-cluster">
+          <button class="btn btn-ghost btn-sm" id="pronDictBtn" type="button" title="管理英文缩写与多音字读法；字幕始终保持原文">
+            📖 词典 <span class="rule-badge" id="pronDictBadge">0</span>
+          </button>
+
+          <div class="menu-wrap">
+            <button class="icon-btn" id="editorMoreBtn" type="button" title="更多编辑与工程操作" aria-label="更多编辑操作" aria-expanded="false">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
+            </button>
+            <div class="menu menu-right hidden" id="editorMoreMenu" role="menu">
+              <button class="menu-item" id="saveProjectBtn" type="button" role="menuitem"><span>💾 保存工程 (.d2a)</span><kbd>Ctrl+S</kbd></button>
+              <button class="menu-item" id="openProjectBtn" type="button" role="menuitem"><span>📂 打开工程 (.d2a)</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-item" id="toggleQuickbarBtn" type="button" role="menuitem"><span>⚡ 显示/隐藏快捷标签条</span></button>
+              <div class="menu-sep"></div>
+              <button class="menu-item danger-text" id="clearTextBtn" type="button" role="menuitem"><span>🗑 清空文本</span></button>
+            </div>
+          </div>
+        </div>
       </div>
 
+      <!-- 自定义停顿内联框 -->
       <div class="custom-pause hidden" id="customPauseBox">
         <label for="customPauseInput">自定义停顿时长（秒）</label>
         <input type="number" id="customPauseInput" min="0" max="5" step="0.1" value="1.5" />
@@ -170,360 +204,416 @@
         <span class="hint-inline">可填 0 ~ 5.0（填 0 即 [不停顿]）</span>
       </div>
 
-      <div class="tag-quickbar" id="tagQuickbar" aria-label="快捷指令标签">
+      <!-- 可折叠的快捷标签栏（默认收起，保持清爽；老用户可在更多菜单一键常驻） -->
+      <div class="tag-quickbar hidden" id="tagQuickbar" aria-label="快捷指令标签">
         <span class="quickbar-label">快捷插入：</span>
         <button class="btn btn-chip" type="button" data-insert="[停顿 1秒]">停顿 1s</button>
         <button class="btn btn-chip" type="button" data-insert="[不停顿]">不停顿</button>
         <button class="btn btn-chip" type="button" data-wrap-open="[连读]" data-wrap-close="[/连读]">连读包裹</button>
         <button class="btn btn-chip" type="button" data-wrap-open="[强调]" data-wrap-close="[/强调]">强调包裹</button>
         <button class="btn btn-chip" type="button" data-insert="[语速 0.9x]">语速 0.9x</button>
-        <span class="spacer"></span>
-        <button class="diag-badge hidden" id="diagBadge" type="button" title="点击跳转到标签问题位置"></button>
       </div>
 
+      <!-- 空态一键试玩示例引导条 -->
+      <div class="sample-bar" id="sampleTemplatesBar">
+        <span class="sample-label">快速体验：</span>
+        <button class="btn btn-chip sample-btn" data-sample="news" type="button">📰 新闻口播</button>
+        <button class="btn btn-chip sample-btn" data-sample="podcast" type="button">🎙 双人播客</button>
+        <button class="btn btn-chip sample-btn" data-sample="rhythm" type="button">✨ 停顿与强调</button>
+      </div>
+
+      <!-- 满高沉浸编辑画布 + 选中悬浮气泡工具条 -->
       <div class="editor-wrap" id="editorWrap">
+        <div class="selection-popover hidden" id="selectionPopover" role="toolbar" aria-label="选中文本快捷操作">
+          <button type="button" data-sel-act="preview" title="试听选中 (Ctrl+Shift+P)">▶ 试听</button>
+          <span class="pop-sep"></span>
+          <button type="button" data-sel-act="emphasis" title="重读强调">强调</button>
+          <button type="button" data-sel-act="flow" title="不停顿连读">连读</button>
+          <button type="button" data-sel-act="slow" title="局部放慢 0.9x">放慢</button>
+          <span class="pop-sep"></span>
+          <button type="button" data-sel-act="female" title="切换女声朗读">女声</button>
+          <button type="button" data-sel-act="male" title="切换男声朗读">男声</button>
+        </div>
+
         <div class="editor-backdrop" id="editorBackdrop" aria-hidden="true"></div>
         <textarea id="textArea" class="editor" spellcheck="false"
-          placeholder="可直接在此输入或粘贴中文内容，或拖入上方 Word / PPT / PDF 文档……&#10;&#10;长段落会整段连贯合成，不会被逗号切碎；开启「自动按内容停顿」后，标题、段落、列表之间会自动留出节奏。&#10;&#10;停顿标记支持 [停顿 1秒]、[pause]、[break]、[pause 1.5s]、[break=2s]、<break time=&quot;1s&quot;/> 等写法，不会被当作文字朗读。&#10;连读支持 [不停顿]（点状）、[连读]一车间、二车间[/连读]（包裹）、[nopause]、[停顿 0秒]，句中弱标点只从朗读中移除，字幕标点完整保留。&#10;角色与语气支持 [声音:云健]、[女声]、[默认声音]、[语速 0.85x]、[语气:沉稳]、[强调]重点[/强调]，同样不会被朗读。"></textarea>
+          placeholder="在此输入或粘贴中文内容，或直接将 Word / PPT / PDF / TXT 文件拖入此处……&#10;&#10;• 自然段整段连贯合成，绝不按逗号切碎&#10;• 划选任意句子即可浮现快捷条：试听、加强调、设连读、换角色&#10;• 按 Ctrl + Enter 一键开始生成音频"></textarea>
       </div>
 
-      <div class="statsbar">
-        <span class="stat"><b id="statChars">0</b> 有效中文字</span>
-        <span class="stat-sep"></span>
-        <span class="stat"><b id="statParas">0</b> 自然段</span>
-        <span class="stat-sep"></span>
-        <span class="stat"><b id="statPauses">0</b> 处手动停顿</span>
-        <span class="stat-sep"></span>
-        <span class="stat">预计 <b id="statDuration">0 秒</b></span>
-        <span class="spacer"></span>
-        <label class="switch-group mini" id="highlightToggleWrap" title="开启后把停顿、连读、角色、语气与强调标签渲染为彩色徽标">
-          <span class="switch">
-            <input type="checkbox" id="highlightToggle" checked />
-            <span class="slider"></span>
-          </span>
-          <span class="switch-label">🎨 高亮</span>
-        </label>
-        <span class="stat muted" id="statStructure">—</span>
-        <span class="stat voices-tag hidden" id="statVoices">单角色</span>
-      </div>
+      <!-- 草稿恢复提示条 & 内联反馈 -->
       <div class="toast-inline hidden" id="inlineToast"></div>
       <div class="draft-bar hidden" id="draftBar">
         <span>已恢复上次未保存的草稿（<span id="draftTime">—</span>）</span>
         <button class="link-btn danger" id="clearDraftBtn" type="button">清空草稿</button>
       </div>
+
+      <!-- 底部精炼状态栏 -->
+      <div class="statsbar">
+        <span class="stat"><b id="statChars">0</b> 字</span>
+        <span class="stat-sep"></span>
+        <span class="stat"><b id="statParas">0</b> 段</span>
+        <span class="stat-sep"></span>
+        <span class="stat"><b id="statPauses">0</b> 停顿</span>
+        <span class="stat-sep"></span>
+        <span class="stat">预计 <b id="statDuration">0 秒</b></span>
+        <span class="stat voices-tag hidden" id="statVoices">单角色</span>
+        <button class="diag-badge hidden" id="diagBadge" type="button" title="点击跳转到标签问题位置"></button>
+        <span class="spacer"></span>
+        <span class="stat muted hidden-sm" id="statStructure">—</span>
+        <label class="switch-group mini" id="highlightToggleWrap" title="把停顿、连读、角色、语气与强调标签渲染为彩色徽标">
+          <span class="switch">
+            <input type="checkbox" id="highlightToggle" checked />
+            <span class="slider"></span>
+          </span>
+          <span class="switch-label">高亮</span>
+        </label>
+        <button class="icon-btn icon-btn-sm" id="focusModeBtn" type="button" title="切换专注写作模式 (Ctrl+Shift+F)" aria-label="专注写作模式">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+      </div>
     </div>
   </section>
 
-  <!-- 右侧：控制 -->
-  <aside class="panel panel-right">
-    <div class="card voice-card">
-      <div class="card-head">
-        <h2>播音员</h2>
-        <div class="tabs" role="tablist">
-          <button class="tab active" data-gender="female" role="tab" type="button">女声 (4)</button>
-          <button class="tab" data-gender="male" role="tab" type="button">男声 (4)</button>
-        </div>
-      </div>
-      <div class="voice-grid" id="voiceGrid"></div>
-    </div>
-
-    <div class="card params-card">
-      <div class="card-head"><h2>语速与节奏</h2></div>
-
-      <div class="field scene-preset-field">
-        <div class="field-label"><span>场景预设</span></div>
-        <div class="scene-preset-row">
-          <select id="scenePresetSelect" aria-label="场景预设"></select>
-          <button class="btn btn-ghost btn-sm" id="savePresetBtn" type="button" title="把当前参数存为自定义预设">存为预设</button>
-        </div>
-      </div>
-
-      <div class="field">
-        <div class="field-label">
-          <span>语速</span>
-          <span class="value-badge" id="rateValue">1.00x</span>
-        </div>
-        <input type="range" id="rateSlider" min="0.75" max="1.5" step="0.05" value="1" />
-        <div class="range-scale"><span>0.75x</span><span>1.00x</span><span>1.50x</span></div>
-      </div>
-
-      <div class="field">
-        <div class="field-label"><span>停顿节奏</span></div>
-        <div class="segmented" id="presetGroup">
-          <button data-preset="compact" type="button">紧凑</button>
-          <button data-preset="standard" class="active" type="button">标准</button>
-          <button data-preset="relaxed" type="button">舒缓</button>
-        </div>
-        <p class="hint" id="presetHint">标题 1.0s / 段落 0.5s / 列表 0.35s</p>
-      </div>
-
-      <div class="check-row">
-        <label class="check" title="开启后在生成的 MP3 同目录产出 .srt / .lrc / .vtt 字幕">
-          <input type="checkbox" id="subtitleToggle" checked />
-          <span>同步生成字幕（SRT / LRC / VTT）</span>
-        </label>
-        <label class="check" title="按一级标题把整篇拆成多个带序号的 MP3，并自动打包 .zip">
-          <input type="checkbox" id="chapterToggle" />
-          <span>按一级标题拆分为多个音频</span>
-        </label>
-        <label class="check" title="识别行首「晓晓：」「女：」这类对话前缀为角色切换（默认关闭防误伤）">
-          <input type="checkbox" id="dialogueToggle" />
-          <span>识别「晓晓：」对话前缀</span>
-        </label>
-      </div>
-
-      <div class="collapse">
-        <button class="collapse-head" id="fineToggle" type="button" aria-expanded="false">
-          <span>精细停顿调节</span>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="chev"><path d="M6 9l6 6 6-6"/></svg>
+  <!-- 右侧：三页签控制台 + 永久吸底行动 Dock -->
+  <aside class="panel panel-right" id="singleRightPanel">
+    <div class="right-console card">
+      <!-- 顶部三页签 -->
+      <div class="right-tabs" id="rightTabs" role="tablist" aria-label="参数设置分组">
+        <button class="right-tab active" data-rtab="voice" role="tab" aria-selected="true" type="button">
+          🎙 声音
         </button>
-        <div class="collapse-body hidden" id="fineBody">
-          <div class="fine-field">
-            <div class="field-label"><span>标题/章节后</span><span class="value-badge" id="headingPauseVal">1.0s</span></div>
-            <input type="range" id="headingPause" min="0.2" max="3.0" step="0.1" value="1.0" />
-          </div>
-          <div class="fine-field">
-            <div class="field-label"><span>自然段之间</span><span class="value-badge" id="paraPauseVal">0.5s</span></div>
-            <input type="range" id="paraPause" min="0.1" max="2.0" step="0.1" value="0.5" />
-          </div>
-          <div class="fine-field">
-            <div class="field-label"><span>列表条目间</span><span class="value-badge" id="listPauseVal">0.35s</span></div>
-            <input type="range" id="listPause" min="0.1" max="1.5" step="0.05" value="0.35" />
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="card bgm-card collapse">
-      <button class="collapse-head" id="bgmToggle" type="button" aria-expanded="false">
-        <span>🎵 背景音乐与后期</span>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="chev"><path d="M6 9l6 6 6-6"/></svg>
-      </button>
-      <div class="collapse-body hidden" id="bgmBody">
-        <div class="check-row">
-          <label class="check"><input type="checkbox" id="bgmEnabledToggle" /><span>启用背景音乐（自动循环）</span></label>
-        </div>
-        <div class="bgm-track-row">
-          <select id="bgmTrackSelect" aria-label="BGM 曲目"><option value="">未选择曲目</option></select>
-          <button class="btn btn-ghost btn-sm" id="bgmPreviewBtn" type="button" title="试听选中的 BGM">▶</button>
-          <button class="btn btn-ghost btn-sm danger-text" id="bgmDeleteBtn" type="button" title="从曲库删除">删除</button>
-        </div>
-        <div class="bgm-upload-row">
-          <input type="file" id="bgmFileInput" accept=".mp3,.wav,.m4a" hidden />
-          <button class="btn btn-ghost btn-sm btn-block" id="bgmUploadBtn" type="button">⬆ 上传 BGM（MP3 / WAV / M4A，≤30MB）</button>
-        </div>
-        <div class="field">
-          <div class="field-label"><span>BGM 音量</span><span class="value-badge" id="bgmVolumeVal">15%</span></div>
-          <input type="range" id="bgmVolumeSlider" min="5" max="50" step="1" value="15" />
-        </div>
-        <div class="field">
-          <div class="field-label"><span>开头前奏留白</span><span class="value-badge" id="bgmIntroVal">1.5s</span></div>
-          <input type="range" id="bgmIntroSlider" min="0" max="5" step="0.1" value="1.5" />
-        </div>
-        <div class="field">
-          <div class="field-label"><span>结尾淡出</span><span class="value-badge" id="bgmOutroVal">2.5s</span></div>
-          <input type="range" id="bgmOutroSlider" min="0" max="5" step="0.1" value="2.5" />
-        </div>
-        <div class="check-row">
-          <label class="check" title="说话时自动压低配乐，停顿后平滑托起"><input type="checkbox" id="bgmDuckingToggle" checked /><span>智能人声闪避</span></label>
-          <label class="check" title="loudnorm I=-16 LUFS 广播级响度均衡"><input type="checkbox" id="bgmLoudnormToggle" /><span>响度均衡 (-16 LUFS)</span></label>
-        </div>
-        <p class="hint">开启前奏后，字幕时间轴会自动同步后移，与成品毫秒级对齐。</p>
-      </div>
-    </div>
-
-    <div class="card action-card">
-      <div class="export-mode-switch hidden" id="videoModeSwitch">
-        <button class="mode-btn active" id="exportAudioMode" type="button">🎵 导出音频</button>
-        <button class="mode-btn" id="exportVideoMode" type="button">🎬 导出讲解视频 (.mp4)</button>
-      </div>
-
-      <div class="video-config hidden" id="videoConfig">
-        <p class="hint" id="videoCapabilityHint">正在检测幻灯片渲染能力…</p>
-        <div class="video-config-grid">
-          <label class="mini-field">分辨率
-            <select id="videoResolution">
-              <option value="720p">720p（更快）</option>
-              <option value="1080p">1080p（高清）</option>
-            </select>
-          </label>
-          <label class="mini-field">翻页转场
-            <select id="videoTransition">
-              <option value="none">硬切</option>
-              <option value="fade">柔和淡化</option>
-            </select>
-          </label>
-          <label class="mini-field">字幕
-            <select id="videoSubtitleMode">
-              <option value="burn">烧录到视频底部</option>
-              <option value="external">仅外挂 .srt</option>
-              <option value="none">无字幕</option>
-            </select>
-          </label>
-          <label class="mini-field">字幕样式
-            <select id="videoSubtitleStyle">
-              <option value="classic">经典白字黑边</option>
-              <option value="box">商务深底条</option>
-              <option value="compact">简洁小字</option>
-            </select>
-          </label>
-          <label class="mini-field">翻页停顿
-            <select id="videoSlidePause">
-              <option value="0">0s</option>
-              <option value="500">0.5s</option>
-              <option value="1000" selected>1.0s</option>
-              <option value="2000">2.0s</option>
-            </select>
-          </label>
-        </div>
-        <label class="check" title="按顺序上传已导出的幻灯片图片，可跳过本机 Office / LibreOffice 渲染">
-          <input type="file" id="slideImagesInput" accept=".png,.jpg,.jpeg" multiple hidden />
-          <span class="btn btn-ghost btn-sm" id="slideImagesBtn">⬆ 上传自定义幻灯片图片序列（可选）</span>
-        </label>
-        <p class="hint-inline" id="slideImagesHint">未上传时自动使用 PowerPoint / LibreOffice / 内置卡片渲染。</p>
-        <div class="slide-scripts-panel hidden" id="slideScriptsPanel">
-          <div class="slide-scripts-head">
-            <span>逐页讲稿预览（可直接改字，无需重传 PPT）</span>
-            <span class="muted" id="slideScriptsCount">0 页</span>
-          </div>
-          <div class="slide-scripts-list" id="slideScriptsList"></div>
-        </div>
-      </div>
-
-      <div class="field">
-        <div class="field-label"><span>导出文件名</span></div>
-        <div class="filename-row">
-          <input type="text" id="filenameInput" placeholder="留空则自动取首行前 15 个字" />
-          <span class="ext" id="filenameExt">.mp3</span>
-        </div>
-      </div>
-
-      <div class="field">
-        <div class="field-label"><span>导出格式</span></div>
-        <select id="exportFormatSelect" aria-label="导出格式">
-          <option value="mp3_128">MP3 标准 (128k)</option>
-          <option value="mp3_192">MP3 高清 (192k)</option>
-          <option value="mp3_320">MP3 极高 (320k)</option>
-          <option value="wav">WAV 无损 (pcm_s16le)</option>
-          <option value="m4a">M4A (AAC 192k)</option>
-          <option value="m4b">M4B 章节有声书（带书签与封面）</option>
-        </select>
-      </div>
-
-      <div class="m4b-options hidden" id="m4bOptions">
-        <div class="m4b-head">
-          <span id="m4bChapterHint">正在统计章节…</span>
-        </div>
-        <label class="check" title="可选：不上传则自动使用内置封面 assets/app.png">
-          <input type="file" id="m4bCoverInput" accept=".png,.jpg,.jpeg" hidden />
-          <span class="btn btn-ghost btn-sm" id="m4bCoverBtn">🖼 上传封面（默认使用内置封面）</span>
-        </label>
-        <span class="hint-inline" id="m4bCoverName">未选择封面</span>
-      </div>
-
-      <div class="action-buttons">
-        <button class="btn btn-primary btn-block" id="generateBtn" type="button">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          开始生成 MP3 音频
+        <button class="right-tab" data-rtab="audio" role="tab" aria-selected="false" type="button">
+          🎛 后期
+          <span class="tab-dot hidden" id="tabDotAudio" title="已开启进阶后期或停顿微调"></span>
         </button>
-        <button class="btn btn-ghost btn-cancel hidden" id="cancelBtn" type="button">取消生成</button>
+        <button class="right-tab" data-rtab="export" role="tab" aria-selected="false" type="button">
+          📦 导出
+          <span class="tab-dot hidden" id="tabDotExport" title="有自定义导出设置"></span>
+        </button>
       </div>
 
-      <div class="progress-area hidden" id="progressArea">
-        <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
-        <div class="progress-meta">
-          <span id="progressStage">准备中…</span>
-          <span id="progressPercent">0%</span>
-        </div>
-      </div>
-
-      <div class="player-area hidden" id="playerArea">
-        <audio id="player" controls preload="metadata"></audio>
-        <video id="videoPlayer" controls preload="metadata" class="hidden" playsinline></video>
-        <div class="player-actions">
-          <div class="rate-tabs" id="playRateTabs">
-            <button data-rate="1" class="active" type="button">1x</button>
-            <button data-rate="1.25" type="button">1.25x</button>
-            <button data-rate="1.5" type="button">1.5x</button>
+      <!-- 中部独立滚动区 -->
+      <div class="right-tab-scroll">
+        <!-- Tab 1: 声音与预设 -->
+        <div class="right-tab-pane active" data-rp="voice" id="paneVoice">
+          <div class="field scene-preset-field">
+            <div class="field-label"><span>场景预设</span></div>
+            <div class="scene-preset-row">
+              <select id="scenePresetSelect" aria-label="场景预设"></select>
+              <button class="btn btn-ghost btn-sm" id="savePresetBtn" type="button" title="把当前参数存为自定义预设">存为预设</button>
+            </div>
           </div>
-          <a class="btn btn-download" id="downloadBtn" href="#" download>
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-            下载 MP3
-          </a>
-          <a class="btn btn-ghost btn-sm hidden" id="srtDownloadBtn" href="#" download>⬇ 下载 SRT</a>
-          <button class="btn btn-ghost btn-sm hidden" id="locateBtn" type="button" title="在资源管理器中定位文件">📂 定位</button>
-          <div class="menu-wrap" id="subtitleMenuWrap">
-            <button class="btn btn-ghost btn-sm hidden" id="subtitleMenuBtn" type="button" aria-expanded="false">
-              ⬇ 下载字幕
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+
+          <div class="section-block voice-card">
+            <div class="card-head compact">
+              <h2>播音员</h2>
+              <div class="tabs" role="tablist">
+                <button class="tab active" data-gender="female" role="tab" type="button">女声 (4)</button>
+                <button class="tab" data-gender="male" role="tab" type="button">男声 (4)</button>
+              </div>
+            </div>
+            <div class="voice-grid" id="voiceGrid"></div>
+          </div>
+
+          <div class="section-block">
+            <div class="field">
+              <div class="field-label">
+                <span>语速</span>
+                <div class="rate-quick-pills" id="rateQuickPills">
+                  <button type="button" data-quick-rate="0.85">0.85x</button>
+                  <button type="button" data-quick-rate="1">1.0x</button>
+                  <button type="button" data-quick-rate="1.2">1.2x</button>
+                </div>
+                <span class="value-badge" id="rateValue">1.00x</span>
+              </div>
+              <input type="range" id="rateSlider" min="0.75" max="1.5" step="0.05" value="1" />
+              <div class="range-scale"><span>0.75x</span><span>1.00x</span><span>1.50x</span></div>
+            </div>
+
+            <div class="field">
+              <div class="field-label"><span>停顿节奏</span></div>
+              <div class="segmented" id="presetGroup">
+                <button data-preset="compact" type="button">紧凑</button>
+                <button data-preset="standard" class="active" type="button">标准</button>
+                <button data-preset="relaxed" type="button">舒缓</button>
+              </div>
+              <p class="hint" id="presetHint">标题 1.0s / 段落 0.5s / 列表 0.35s</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: 节奏与后期 -->
+        <div class="right-tab-pane" data-rp="audio" id="paneAudio">
+          <div class="section-block">
+            <div class="section-title">智能朗读规则</div>
+            <div class="check-row">
+              <label class="check" title="开启后按标题/段落/列表自动插入停顿">
+                <input type="checkbox" id="autoPauseToggle" checked />
+                <span>自动按内容结构停顿</span>
+              </label>
+              <label class="check" title="识别行首「晓晓：」「女：」这类对话前缀为角色切换">
+                <input type="checkbox" id="dialogueToggle" />
+                <span>识别「晓晓：」对话前缀</span>
+              </label>
+              <label class="check" title="总开关：关闭后所有读音词典规则都不生效">
+                <input type="checkbox" id="pronEnabledToggle" checked />
+                <span>启用自定义读音词典</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="section-block collapse-open">
+            <button class="collapse-head" id="fineToggle" type="button" aria-expanded="true">
+              <span>⏱ 精细停顿调节</span>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="chev"><path d="M6 9l6 6 6-6"/></svg>
             </button>
-            <div class="menu menu-right hidden" id="subtitleMenu" role="menu"></div>
+            <div class="collapse-body" id="fineBody">
+              <div class="fine-field">
+                <div class="field-label"><span>标题/章节后</span><span class="value-badge" id="headingPauseVal">1.0s</span></div>
+                <input type="range" id="headingPause" min="0.2" max="3.0" step="0.1" value="1.0" />
+              </div>
+              <div class="fine-field">
+                <div class="field-label"><span>自然段之间</span><span class="value-badge" id="paraPauseVal">0.5s</span></div>
+                <input type="range" id="paraPause" min="0.1" max="2.0" step="0.1" value="0.5" />
+              </div>
+              <div class="fine-field">
+                <div class="field-label"><span>列表条目间</span><span class="value-badge" id="listPauseVal">0.35s</span></div>
+                <input type="range" id="listPause" min="0.1" max="1.5" step="0.05" value="0.35" />
+              </div>
+            </div>
+          </div>
+
+          <div class="section-block bgm-card collapse-open">
+            <button class="collapse-head" id="bgmToggle" type="button" aria-expanded="true">
+              <span>🎵 背景音乐与后期混音</span>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="chev"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div class="collapse-body" id="bgmBody">
+              <div class="check-row">
+                <label class="check"><input type="checkbox" id="bgmEnabledToggle" /><span>启用背景音乐（自动循环）</span></label>
+              </div>
+              <div class="bgm-track-row">
+                <select id="bgmTrackSelect" aria-label="BGM 曲目"><option value="">未选择曲目</option></select>
+                <button class="btn btn-ghost btn-sm" id="bgmPreviewBtn" type="button" title="试听选中的 BGM">▶</button>
+                <button class="btn btn-ghost btn-sm danger-text" id="bgmDeleteBtn" type="button" title="从曲库删除">删除</button>
+              </div>
+              <div class="bgm-upload-row">
+                <input type="file" id="bgmFileInput" accept=".mp3,.wav,.m4a" hidden />
+                <button class="btn btn-ghost btn-sm btn-block" id="bgmUploadBtn" type="button">⬆ 上传 BGM（MP3 / WAV / M4A，≤30MB）</button>
+              </div>
+              <div class="field">
+                <div class="field-label"><span>BGM 音量</span><span class="value-badge" id="bgmVolumeVal">15%</span></div>
+                <input type="range" id="bgmVolumeSlider" min="5" max="50" step="1" value="15" />
+              </div>
+              <div class="field">
+                <div class="field-label"><span>开头前奏留白</span><span class="value-badge" id="bgmIntroVal">1.5s</span></div>
+                <input type="range" id="bgmIntroSlider" min="0" max="5" step="0.1" value="1.5" />
+              </div>
+              <div class="field">
+                <div class="field-label"><span>结尾淡出</span><span class="value-badge" id="bgmOutroVal">2.5s</span></div>
+                <input type="range" id="bgmOutroSlider" min="0" max="5" step="0.1" value="2.5" />
+              </div>
+              <div class="check-row">
+                <label class="check" title="说话时自动压低配乐，停顿后平滑托起"><input type="checkbox" id="bgmDuckingToggle" checked /><span>智能人声闪避</span></label>
+                <label class="check" title="loudnorm I=-16 LUFS 广播级响度均衡"><input type="checkbox" id="bgmLoudnormToggle" /><span>响度均衡 (-16 LUFS)</span></label>
+              </div>
+              <p class="hint">开启前奏后，字幕时间轴会自动同步后移，与成品毫秒级对齐。</p>
+            </div>
           </div>
         </div>
-        <p class="player-meta" id="playerMeta"></p>
-        <div class="subtitle-preview-row">
-          <div class="subtitle-preview hidden" id="subtitlePreview"></div>
-          <button class="btn btn-ghost btn-sm hidden" id="subtitleEditToggle" type="button" title="展开字幕时间轴编辑器，支持改字、拆分、合并与点击时间戳跳转试听">✎ 编辑字幕</button>
-        </div>
-        <div class="subtitle-editor hidden" id="subtitleEditor">
-          <div class="subtitle-editor-head">
-            <span class="subtitle-editor-title">字幕时间轴微调 <span class="muted" id="subtitleEditorMeta"></span></span>
-            <div class="subtitle-editor-actions">
-              <button class="btn btn-ghost btn-sm" id="subtitleUndoBtn" type="button" title="撤销上次字幕修改" disabled>↶ 撤销</button>
-              <button class="btn btn-ghost btn-sm" id="subtitleRedoBtn" type="button" title="重做字幕修改" disabled>↷ 重做</button>
-              <button class="btn btn-ghost btn-sm" id="subtitleRevertBtn" type="button">还原</button>
-              <button class="btn btn-primary btn-sm" id="subtitleSaveBtn" type="button">💾 保存字幕</button>
+
+        <!-- Tab 3: 导出与交付 -->
+        <div class="right-tab-pane" data-rp="export" id="paneExport">
+          <div class="export-mode-switch hidden" id="videoModeSwitch">
+            <button class="mode-btn active" id="exportAudioMode" type="button">🎵 导出音频</button>
+            <button class="mode-btn" id="exportVideoMode" type="button">🎬 PPT 讲解视频 (.mp4)</button>
+          </div>
+
+          <div class="video-config hidden" id="videoConfig">
+            <p class="hint" id="videoCapabilityHint">正在检测幻灯片渲染能力…</p>
+            <div class="video-config-grid">
+              <label class="mini-field">分辨率
+                <select id="videoResolution">
+                  <option value="720p">720p（更快）</option>
+                  <option value="1080p">1080p（高清）</option>
+                </select>
+              </label>
+              <label class="mini-field">翻页转场
+                <select id="videoTransition">
+                  <option value="none">硬切</option>
+                  <option value="fade">柔和淡化</option>
+                </select>
+              </label>
+              <label class="mini-field">字幕
+                <select id="videoSubtitleMode">
+                  <option value="burn">烧录到视频底部</option>
+                  <option value="external">仅外挂 .srt</option>
+                  <option value="none">无字幕</option>
+                </select>
+              </label>
+              <label class="mini-field">字幕样式
+                <select id="videoSubtitleStyle">
+                  <option value="classic">经典白字黑边</option>
+                  <option value="box">商务深底条</option>
+                  <option value="compact">简洁小字</option>
+                </select>
+              </label>
+              <label class="mini-field">翻页停顿
+                <select id="videoSlidePause">
+                  <option value="0">0s</option>
+                  <option value="500">0.5s</option>
+                  <option value="1000" selected>1.0s</option>
+                  <option value="2000">2.0s</option>
+                </select>
+              </label>
+            </div>
+            <label class="check" title="按顺序上传已导出的幻灯片图片，可跳过本机 Office / LibreOffice 渲染">
+              <input type="file" id="slideImagesInput" accept=".png,.jpg,.jpeg" multiple hidden />
+              <span class="btn btn-ghost btn-sm" id="slideImagesBtn">⬆ 上传自定义幻灯片图片序列（可选）</span>
+            </label>
+            <p class="hint-inline" id="slideImagesHint">未上传时自动使用 PowerPoint / LibreOffice / 内置卡片渲染。</p>
+            <button class="btn btn-soft btn-sm btn-block" id="openSlideStudioBtn" type="button">📝 打开宽屏逐页讲稿工作台</button>
+          </div>
+
+          <div class="field">
+            <div class="field-label"><span>导出文件名</span></div>
+            <div class="filename-row">
+              <input type="text" id="filenameInput" placeholder="留空则自动取首行前 15 个字" />
+              <span class="ext" id="filenameExt">.mp3</span>
             </div>
           </div>
-          <div class="subtitle-editor-tools">
-            <div class="sub-tool-group">
-              <input type="number" id="subShiftInput" class="sub-tool-input" step="0.1" value="0.5" title="偏移秒数（可填负数）" style="width:68px;" />
-              <button class="btn btn-chip" id="subShiftBtn" type="button" title="整体平移全部字幕时间戳">整体偏移(s)</button>
+
+          <div class="field">
+            <div class="field-label"><span>导出格式</span></div>
+            <select id="exportFormatSelect" aria-label="导出格式">
+              <option value="mp3_128">MP3 标准 (128k)</option>
+              <option value="mp3_192">MP3 高清 (192k)</option>
+              <option value="mp3_320">MP3 极高 (320k)</option>
+              <option value="wav">WAV 无损 (pcm_s16le)</option>
+              <option value="m4a">M4A (AAC 192k)</option>
+              <option value="m4b">M4B 章节有声书（带书签与封面）</option>
+            </select>
+          </div>
+
+          <div class="m4b-options hidden" id="m4bOptions">
+            <div class="m4b-head">
+              <span id="m4bChapterHint">正在统计章节…</span>
             </div>
-            <div class="sub-tool-group sub-tool-replace">
-              <input type="text" id="subFindInput" class="sub-tool-input" placeholder="查找词…" />
-              <input type="text" id="subReplaceInput" class="sub-tool-input" placeholder="替换为…" />
-              <button class="btn btn-chip" id="subReplaceBtn" type="button">全部替换</button>
+            <label class="check" title="可选：不上传则自动使用内置封面 assets/app.png">
+              <input type="file" id="m4bCoverInput" accept=".png,.jpg,.jpeg" hidden />
+              <span class="btn btn-ghost btn-sm" id="m4bCoverBtn">🖼 上传封面（默认使用内置封面）</span>
+            </label>
+            <span class="hint-inline" id="m4bCoverName">未选择封面</span>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title">交付增强</div>
+            <div class="check-row">
+              <label class="check" title="开启后在生成的 MP3 同目录产出 .srt / .lrc / .vtt 字幕">
+                <input type="checkbox" id="subtitleToggle" checked />
+                <span>同步生成字幕（SRT / LRC / VTT）</span>
+              </label>
+              <label class="check" title="按一级标题把整篇拆成多个带序号的 MP3，并自动打包 .zip">
+                <input type="checkbox" id="chapterToggle" />
+                <span>按一级标题拆分为多个音频 (.zip)</span>
+              </label>
             </div>
           </div>
-          <div class="subtitle-editor-list" id="subtitleEditorList"></div>
         </div>
       </div>
 
-      <div class="chapter-area hidden" id="chapterArea">
-        <div class="chapter-head">
-          <span class="chapter-title">分章列表</span>
-          <a class="btn btn-ghost btn-sm" id="zipBtn" href="#" download>📦 一键打包下载全部 (.zip)</a>
+      <!-- 底部永久吸底行动 Dock -->
+      <div class="action-dock" id="actionDock">
+        <div class="config-summary" id="configSummaryStrip" title="点击跳转到对应设置页签"></div>
+        <div class="action-buttons">
+          <button class="btn btn-primary btn-block" id="generateBtn" type="button" title="开始生成 (Ctrl+Enter)">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+            开始生成 MP3 音频
+          </button>
+          <button class="btn btn-ghost btn-cancel hidden" id="cancelBtn" type="button">取消生成</button>
         </div>
-        <div class="chapter-list" id="chapterList"></div>
+        <div class="progress-area hidden" id="progressArea">
+          <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+          <div class="progress-meta">
+            <span id="progressStage">准备中…</span>
+            <span id="progressPercent">0%</span>
+          </div>
+        </div>
       </div>
     </div>
   </aside>
 </main>
 
+<!-- ==================== 底部悬浮成品播放与交付条 ==================== -->
+<div class="result-dock hidden" id="playerArea" role="region" aria-label="成品播放与下载">
+  <div class="result-dock-inner">
+    <div class="result-media-col">
+      <audio id="player" controls preload="metadata"></audio>
+      <div class="result-meta-line">
+        <span class="player-meta" id="playerMeta"></span>
+        <span class="subtitle-preview hidden" id="subtitlePreview"></span>
+      </div>
+    </div>
+
+    <div class="player-actions">
+      <div class="rate-tabs" id="playRateTabs">
+        <button data-rate="1" class="active" type="button">1x</button>
+        <button data-rate="1.25" type="button">1.25x</button>
+        <button data-rate="1.5" type="button">1.5x</button>
+      </div>
+
+      <button class="btn btn-soft btn-sm hidden" id="openVideoStudioBtn" type="button">🎬 视频预览</button>
+      <button class="btn btn-soft btn-sm hidden" id="subtitleEditToggle" type="button" title="打开宽屏字幕时间轴工作台">✎ 字幕工作台</button>
+      <button class="btn btn-soft btn-sm hidden" id="openChapterStudioBtn" type="button" title="查看分章列表并下载">📑 分章列表</button>
+
+      <div class="menu-wrap" id="subtitleMenuWrap">
+        <button class="btn btn-ghost btn-sm hidden" id="subtitleMenuBtn" type="button" aria-expanded="false">
+          ⬇ 字幕
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <div class="menu menu-right menu-up hidden" id="subtitleMenu" role="menu"></div>
+      </div>
+
+      <a class="btn btn-ghost btn-sm hidden" id="srtDownloadBtn" href="#" download>⬇ SRT</a>
+      <button class="btn btn-ghost btn-sm hidden" id="locateBtn" type="button" title="在资源管理器中定位文件">📂 定位</button>
+
+      <a class="btn btn-download btn-sm" id="downloadBtn" href="#" download>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        下载 MP3
+      </a>
+
+      <button class="icon-btn icon-btn-sm" id="closeResultDockBtn" type="button" title="收起成品播放条" aria-label="收起成品播放条">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
 <!-- ==================== 批量转换 ==================== -->
 <main class="workspace workspace-batch hidden" id="batchView">
   <section class="panel panel-left">
-    <div class="card import-card">
-      <div class="card-head">
-        <h2>批量上传</h2>
-        <span class="hint-inline" id="batchCountHint">单批最多 30 个文件</span>
-      </div>
-      <div style="padding: 0 18px 16px;">
-        <div class="dropzone dropzone-sm" id="batchDropzone" tabindex="0" role="button" aria-label="批量上传文档">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <p class="drop-title">拖拽多个文件到此处，或<span class="accent">点击选择</span></p>
-          <p class="drop-sub">.docx / .doc / .txt / .md / .pptx / .pdf，单文件不超过 20MB</p>
-          <input type="file" id="batchFileInput" accept=".doc,.docx,.txt,.md,.markdown,.pptx,.pdf" multiple hidden />
-        </div>
+    <div class="import-bar">
+      <div class="dropzone dropzone-compact" id="batchDropzone" tabindex="0" role="button" aria-label="批量上传文档">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span class="drop-title"><span class="accent">批量添加文档</span>（拖拽多个文件到此处，单批最多 30 个，单文件 ≤20MB）</span>
+        <input type="file" id="batchFileInput" accept=".doc,.docx,.txt,.md,.markdown,.pptx,.pdf" multiple hidden />
       </div>
     </div>
 
     <div class="card batch-card">
       <div class="card-head">
-        <h2>任务清单</h2>
-        <div class="batch-head-actions">
+        <div class="batch-head-left">
+          <h2>任务清单</h2>
+          <span class="hint-inline" id="batchCountHint">单批最多 30 个文件</span>
           <span class="hint-inline" id="batchStatus">尚未上传</span>
+        </div>
+        <div class="batch-head-actions">
+          <div class="batch-filters" id="batchFilterBar" role="group" aria-label="状态筛选">
+            <button class="btn btn-chip active" data-bfilter="all" type="button">全部</button>
+            <button class="btn btn-chip" data-bfilter="done" type="button">已完成</button>
+            <button class="btn btn-chip" data-bfilter="failed" type="button">失败</button>
+          </div>
+          <button class="btn btn-ghost btn-xs hidden" id="batchRetryFailedBtn" type="button">🔄 重试全部失败</button>
           <button class="link-btn danger" id="batchClearBtn" type="button">清空清单</button>
         </div>
       </div>
@@ -547,69 +637,185 @@
   </section>
 
   <aside class="panel panel-right">
-    <div class="card voice-card">
-      <div class="card-head">
-        <h2>统一播音员</h2>
-        <div class="tabs" role="tablist">
-          <button class="tab active" data-gender="female" role="tab" type="button">女声 (4)</button>
-          <button class="tab" data-gender="male" role="tab" type="button">男声 (4)</button>
-        </div>
+    <div class="right-console card">
+      <div class="right-console-head">
+        <h2>批量统一参数模板</h2>
+        <span class="hint-inline">BGM 沿用单篇设置</span>
       </div>
-      <div class="voice-grid" id="batchVoiceGrid"></div>
-    </div>
 
-    <div class="card params-card">
-      <div class="card-head"><h2>统一参数模板</h2></div>
-      <div class="field">
-        <div class="field-label">
-          <span>语速</span>
-          <span class="value-badge" id="batchRateValue">1.00x</span>
+      <div class="right-tab-scroll">
+        <div class="section-block voice-card">
+          <div class="card-head compact">
+            <h2>统一播音员</h2>
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-gender="female" role="tab" type="button">女声 (4)</button>
+              <button class="tab" data-gender="male" role="tab" type="button">男声 (4)</button>
+            </div>
+          </div>
+          <div class="voice-grid" id="batchVoiceGrid"></div>
         </div>
-        <input type="range" id="batchRateSlider" min="0.75" max="1.5" step="0.05" value="1" />
-        <div class="range-scale"><span>0.75x</span><span>1.00x</span><span>1.50x</span></div>
-      </div>
-      <div class="field">
-        <div class="field-label"><span>停顿节奏</span></div>
-        <div class="segmented" id="batchPresetGroup">
-          <button data-preset="compact" type="button">紧凑</button>
-          <button data-preset="standard" class="active" type="button">标准</button>
-          <button data-preset="relaxed" type="button">舒缓</button>
-        </div>
-      </div>
-      <div class="check-row">
-        <label class="check"><input type="checkbox" id="batchSubtitleToggle" checked /><span>同步生成字幕</span></label>
-        <label class="check"><input type="checkbox" id="batchAutoPauseToggle" checked /><span>自动按内容停顿</span></label>
-        <label class="check"><input type="checkbox" id="batchPronToggle" checked /><span>启用读音词典</span></label>
-      </div>
-      <div class="field">
-        <div class="field-label"><span>导出格式</span></div>
-        <select id="batchExportFormatSelect" aria-label="批量导出格式">
-          <option value="mp3_128">MP3 标准 (128k)</option>
-          <option value="mp3_192">MP3 高清 (192k)</option>
-          <option value="mp3_320">MP3 极高 (320k)</option>
-          <option value="wav">WAV 无损</option>
-          <option value="m4a">M4A (AAC 192k)</option>
-        </select>
-        <p class="hint">BGM 与后期参数沿用「单篇精调」里的配置。</p>
-      </div>
-    </div>
 
-    <div class="card action-card">
-      <div class="action-buttons action-buttons-col">
-        <button class="btn btn-primary btn-block" id="batchStartBtn" type="button">开始批量转换</button>
-        <button class="btn btn-ghost btn-cancel hidden btn-block" id="batchCancelBtn" type="button">取消批量任务</button>
-        <a class="btn btn-download btn-block hidden" id="batchZipBtn" href="#" download>📦 下载全部 (.zip)</a>
+        <div class="section-block">
+          <div class="field">
+            <div class="field-label">
+              <span>语速</span>
+              <span class="value-badge" id="batchRateValue">1.00x</span>
+            </div>
+            <input type="range" id="batchRateSlider" min="0.75" max="1.5" step="0.05" value="1" />
+            <div class="range-scale"><span>0.75x</span><span>1.00x</span><span>1.50x</span></div>
+          </div>
+          <div class="field">
+            <div class="field-label"><span>停顿节奏</span></div>
+            <div class="segmented" id="batchPresetGroup">
+              <button data-preset="compact" type="button">紧凑</button>
+              <button data-preset="standard" class="active" type="button">标准</button>
+              <button data-preset="relaxed" type="button">舒缓</button>
+            </div>
+          </div>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="batchSubtitleToggle" checked /><span>同步生成字幕</span></label>
+            <label class="check"><input type="checkbox" id="batchAutoPauseToggle" checked /><span>自动按内容停顿</span></label>
+            <label class="check"><input type="checkbox" id="batchPronToggle" checked /><span>启用读音词典</span></label>
+          </div>
+          <div class="field">
+            <div class="field-label"><span>导出格式</span></div>
+            <select id="batchExportFormatSelect" aria-label="批量导出格式">
+              <option value="mp3_128">MP3 标准 (128k)</option>
+              <option value="mp3_192">MP3 高清 (192k)</option>
+              <option value="mp3_320">MP3 极高 (320k)</option>
+              <option value="wav">WAV 无损</option>
+              <option value="m4a">M4A (AAC 192k)</option>
+            </select>
+          </div>
+        </div>
       </div>
-      <div class="progress-area hidden" id="batchProgressArea">
-        <div class="progress-track"><div class="progress-bar" id="batchProgressBar"></div></div>
-        <div class="progress-meta">
-          <span id="batchProgressStage">准备中…</span>
-          <span id="batchProgressPercent">0%</span>
+
+      <div class="action-dock">
+        <div class="action-buttons action-buttons-col">
+          <button class="btn btn-primary btn-block" id="batchStartBtn" type="button">▶ 开始批量转换</button>
+          <button class="btn btn-ghost btn-cancel hidden btn-block" id="batchCancelBtn" type="button">取消批量任务</button>
+          <a class="btn btn-download btn-block hidden" id="batchZipBtn" href="#" download>📦 下载全部 (.zip)</a>
+        </div>
+        <div class="progress-area hidden" id="batchProgressArea">
+          <div class="progress-track"><div class="progress-bar" id="batchProgressBar"></div></div>
+          <div class="progress-meta">
+            <span id="batchProgressStage">准备中…</span>
+            <span id="batchProgressPercent">0%</span>
+          </div>
         </div>
       </div>
     </div>
   </aside>
 </main>
+
+<!-- ==================== 宽屏工作室弹窗：字幕时间轴工作台 ==================== -->
+<div class="modal-mask hidden" id="subtitleStudioMask"></div>
+<div class="modal modal-xwide hidden" id="subtitleStudioModal" role="dialog" aria-modal="true" aria-label="字幕时间轴工作台">
+  <div class="modal-head">
+    <h2>✎ 字幕时间轴工作台 <span class="muted" id="subtitleEditorMeta"></span></h2>
+    <button class="icon-btn" id="closeSubtitleStudio" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <div class="subtitle-editor" id="subtitleEditor">
+      <div class="subtitle-editor-head">
+        <div class="subtitle-editor-tools">
+          <div class="sub-tool-group">
+            <input type="number" id="subShiftInput" class="sub-tool-input" step="0.1" value="0.5" title="偏移秒数（可填负数）" style="width:72px;" />
+            <button class="btn btn-chip" id="subShiftBtn" type="button" title="整体平移全部字幕时间戳">整体偏移(s)</button>
+          </div>
+          <div class="sub-tool-group sub-tool-replace">
+            <input type="text" id="subFindInput" class="sub-tool-input" placeholder="查找词…" />
+            <input type="text" id="subReplaceInput" class="sub-tool-input" placeholder="替换为…" />
+            <button class="btn btn-chip" id="subReplaceBtn" type="button">全部替换</button>
+          </div>
+        </div>
+        <div class="subtitle-editor-actions">
+          <button class="btn btn-ghost btn-sm" id="subtitleUndoBtn" type="button" title="撤销上次字幕修改" disabled>↶ 撤销</button>
+          <button class="btn btn-ghost btn-sm" id="subtitleRedoBtn" type="button" title="重做字幕修改" disabled>↷ 重做</button>
+          <button class="btn btn-ghost btn-sm" id="subtitleRevertBtn" type="button">还原</button>
+          <button class="btn btn-primary btn-sm" id="subtitleSaveBtn" type="button">💾 保存字幕</button>
+        </div>
+      </div>
+      <div class="subtitle-editor-list" id="subtitleEditorList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 宽屏工作室弹窗：分章列表 ==================== -->
+<div class="modal-mask hidden" id="chapterStudioMask"></div>
+<div class="modal modal-wide hidden" id="chapterStudioModal" role="dialog" aria-modal="true" aria-label="分章音频列表">
+  <div class="modal-head">
+    <h2>📑 分章音频列表</h2>
+    <button class="icon-btn" id="closeChapterStudio" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <div class="chapter-area" id="chapterArea">
+      <div class="chapter-head">
+        <span class="chapter-title">各章节独立试听与下载</span>
+        <a class="btn btn-primary btn-sm" id="zipBtn" href="#" download>📦 一键打包下载全部 (.zip)</a>
+      </div>
+      <div class="chapter-list" id="chapterList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 宽屏工作室弹窗：PPT 逐页讲稿 ==================== -->
+<div class="modal-mask hidden" id="slideStudioMask"></div>
+<div class="modal modal-xwide hidden" id="slideStudioModal" role="dialog" aria-modal="true" aria-label="PPT 逐页讲稿工作台">
+  <div class="modal-head">
+    <h2>📝 PPT 逐页讲稿工作台 <span class="muted" id="slideScriptsCount">0 页</span></h2>
+    <button class="icon-btn" id="closeSlideStudio" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <p class="hint" style="margin-top:0;margin-bottom:10px;">直接修改每页演讲稿即可生效，无需重新上传 PPT 文件。</p>
+    <div class="slide-scripts-panel" id="slideScriptsPanel">
+      <div class="slide-scripts-list" id="slideScriptsList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 宽屏工作室弹窗：视频预览 ==================== -->
+<div class="modal-mask hidden" id="videoStudioMask"></div>
+<div class="modal modal-wide hidden" id="videoStudioModal" role="dialog" aria-modal="true" aria-label="讲解视频预览">
+  <div class="modal-head">
+    <h2>🎬 PPT 讲解视频预览</h2>
+    <button class="icon-btn" id="closeVideoStudio" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body">
+    <video id="videoPlayer" controls preload="metadata" class="hidden" playsinline></video>
+  </div>
+</div>
+
+<!-- ==================== 快捷键速查弹窗 ==================== -->
+<div class="modal-mask hidden" id="shortcutsMask"></div>
+<div class="modal hidden" id="shortcutsModal" role="dialog" aria-modal="true" aria-label="键盘快捷键速查">
+  <div class="modal-head">
+    <h2>⌨ 键盘快捷键速查</h2>
+    <button class="icon-btn" id="closeShortcuts" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body">
+    <div class="shortcut-list">
+      <div class="shortcut-row"><span>开始生成音频 / 视频</span><kbd>Ctrl + Enter</kbd></div>
+      <div class="shortcut-row"><span>试听当前选中文本</span><kbd>Ctrl + Shift + P</kbd></div>
+      <div class="shortcut-row"><span>智能清洗正文</span><kbd>Ctrl + Shift + L</kbd></div>
+      <div class="shortcut-row"><span>保存为 .d2a 工程文件</span><kbd>Ctrl + S</kbd></div>
+      <div class="shortcut-row"><span>切换专注写作模式</span><kbd>Ctrl + Shift + F</kbd></div>
+      <div class="shortcut-row"><span>打开 / 关闭历史记录</span><kbd>Ctrl + Shift + H</kbd></div>
+      <div class="shortcut-row"><span>打开快捷键速查</span><kbd>Shift + ?</kbd></div>
+      <div class="shortcut-row"><span>关闭当前弹窗 / 退出专注</span><kbd>Esc</kbd></div>
+    </div>
+  </div>
+</div>
 
 <!-- 历史抽屉 -->
 <div class="drawer-mask hidden" id="drawerMask"></div>
@@ -648,7 +854,7 @@
       <img class="about-logo" id="aboutLogo" src="/favicon.ico" alt="应用图标" />
       <div>
         <p class="about-name">中文语音工坊 · Doc2Audio</p>
-        <p class="about-version"><span id="aboutVersion">v2.0.0</span><span class="about-mode" id="aboutRunMode">开发模式</span></p>
+        <p class="about-version"><span id="aboutVersion">v3.2.0</span><span class="about-mode" id="aboutRunMode">开发模式</span></p>
       </div>
     </div>
     <dl class="about-list">
@@ -835,7 +1041,7 @@
   </div>
 </div>
 
-<script src="/app.js?v=3.1.0"></script>
-<script src="/engines.js?v=3.1.0" defer></script>
+<script src="/app.js?v=3.2.0"></script>
+<script src="/engines.js?v=3.2.0" defer></script>
 </body>
 </html>

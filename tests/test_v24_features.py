@@ -153,7 +153,7 @@ class TestV24FrontendAndReleaseWiring:
             'id="subtitleEditor"',
             'id="historySearch"',
             'id="historyFilters"',
-            "?v=3.1.0",
+            "?v=3.2.0",
         ):
             assert hook in html, f"frontend/index.html 缺少 {hook}"
 
@@ -164,12 +164,12 @@ class TestV24FrontendAndReleaseWiring:
         assert ".format-badge" in css
 
     def test_version_and_docs_synced_240(self):
-        assert config.VERSION == "3.1.0"
-        assert config.APP_VERSION == "3.1.0"
-        assert app.version == "3.1.0"
+        assert config.VERSION == "3.2.0"
+        assert config.APP_VERSION == "3.2.0"
+        assert app.version == "3.2.0"
         releases = (ROOT / "docs" / "data" / "releases.js").read_text(encoding="utf-8")
-        assert releases.index('version: "3.1.0"') < releases.index('version: "3.0.0"')
-        first_block = releases.split('version: "3.1.0"', 1)[1].split('version: "3.0.0"', 1)[0]
+        assert releases.index('version: "3.2.0"') < releases.index('version: "3.1.0"')
+        first_block = releases.split('version: "3.2.0"', 1)[1].split('version: "3.1.0"', 1)[0]
         assert 'tag: "Latest"' in first_block
         roadmap = (ROOT / "docs" / "data" / "roadmap.js").read_text(encoding="utf-8")
         done = roadmap.split('id: "doing"')[0]
@@ -181,9 +181,9 @@ class TestBugfixRegressions:
     def test_verify_build_and_frontend_version_240(self):
         verify = (ROOT / "scripts" / "verify_build.py").read_text(encoding="utf-8")
         js = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
-        assert '"3.1.0"' in verify
+        assert '"3.2.0"' in verify
         assert '"2.3.0"' not in verify
-        assert "app_version: '3.1.0'" in js
+        assert "app_version: '3.2.0'" in js
         assert "app_version: '2.3.0'" not in js
 
     def test_frontend_highlight_zero_pause_and_player_cleanup(self):

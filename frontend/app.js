@@ -1566,6 +1566,9 @@
     player.src = audioSrc + '?t=' + Date.now();
     player.playbackRate = 1;
     $('#playerArea').classList.remove('hidden');
+    document.body.classList.add('has-result-dock');
+    const openVideoBtn = $('#openVideoStudioBtn');
+    if (openVideoBtn) openVideoBtn.classList.add('hidden');
 
     const downloadBtn = $('#downloadBtn');
     const audioUrl = `/api/audio/${encodeURIComponent(result.audio_filename)}?download=1`;
@@ -1735,12 +1738,18 @@
   function setupChapters(result) {
     const area = $('#chapterArea');
     const list = $('#chapterList');
+    const openBtn = $('#openChapterStudioBtn');
     const chapters = result.chapters || [];
     if (!chapters.length) {
       area.classList.add('hidden');
+      if (openBtn) openBtn.classList.add('hidden');
       return;
     }
     area.classList.remove('hidden');
+    if (openBtn) {
+      openBtn.classList.remove('hidden');
+      openBtn.textContent = `📑 分章 (${chapters.length})`;
+    }
     const zipUrl = result.zip_url || '';
     $('#zipBtn').href = zipUrl || '#';
     $('#zipBtn').classList.toggle('hidden', !zipUrl);
@@ -2886,7 +2895,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '3.1.0',
+      app_version: '3.2.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -3403,6 +3412,9 @@
     player.src = `${result.video_url}?t=${Date.now()}`;
     player.load();
     $('#playerArea').classList.remove('hidden');
+    document.body.classList.add('has-result-dock');
+    const openVideoBtn = $('#openVideoStudioBtn');
+    if (openVideoBtn) openVideoBtn.classList.remove('hidden');
     const downloadBtn = $('#downloadBtn');
     const url = `${result.video_url}?download=1`;
     downloadBtn.href = url;
@@ -3464,6 +3476,7 @@
     initV23();
     initV24();
     initV25();
+    initV32();
   }
 
   /* ============================================================
@@ -3742,23 +3755,22 @@
     if (!toggle || !panel) return;
     toggle.addEventListener('click', async () => {
       if (!state.currentSubtitleFile) return;
-      state.subtitleEditorOpen = !state.subtitleEditorOpen;
-      panel.classList.toggle('hidden', !state.subtitleEditorOpen);
-      toggle.textContent = state.subtitleEditorOpen ? '收起字幕编辑' : '✎ 编辑字幕';
-      if (state.subtitleEditorOpen) {
-        try {
-          const data = await api(`/api/subtitles/${encodeURIComponent(state.currentSubtitleFile)}/lines`);
-          state.subtitleLines = (data.lines || []).map((l) => ({
-            start: l.start_ms,
-            end: l.end_ms,
-            text: l.text,
-          }));
-          state.originalSubtitleLines = state.subtitleLines.map((l) => ({ ...l }));
-        } catch (_) {
-          /* 回退使用已解析的 state.subtitleLines */
-        }
-        renderSubtitleEditor();
+      state.subtitleEditorOpen = true;
+      panel.classList.remove('hidden');
+      $('#subtitleStudioMask')?.classList.remove('hidden');
+      $('#subtitleStudioModal')?.classList.remove('hidden');
+      try {
+        const data = await api(`/api/subtitles/${encodeURIComponent(state.currentSubtitleFile)}/lines`);
+        state.subtitleLines = (data.lines || []).map((l) => ({
+          start: l.start_ms,
+          end: l.end_ms,
+          text: l.text,
+        }));
+        state.originalSubtitleLines = state.subtitleLines.map((l) => ({ ...l }));
+      } catch (_) {
+        /* 回退使用已解析的 state.subtitleLines */
       }
+      renderSubtitleEditor();
     });
     if (saveBtn) saveBtn.addEventListener('click', saveSubtitleEdits);
     if (revertBtn) {
@@ -4029,7 +4041,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v3.1';
+      $('#versionBadge').textContent = 'v3.2';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -4037,11 +4049,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '3.1'} 桌面版` : `v${info.app_version || '3.1'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '3.2'} 桌面版` : `v${info.app_version || '3.2'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.1.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.2.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
@@ -4096,6 +4108,422 @@
     document.documentElement.classList.add('is-desktop-shell');
     initDesktop();
   });
+
+  /* ============================================================
+     V3.2.0：人性化工作站布局、双主题、三页签、悬浮气泡条、宽屏工作台与快捷键
+     ============================================================ */
+  const THEME_STORAGE_KEY = 'doc2audio_theme_v32';
+  const V32_SAMPLES = {
+    news: '欢迎收听今日科技早报。\n\n第一条消息：中文语音工坊全新 3.2 版本正式发布，带来更沉浸的写作画布与一键直达的音频生成体验。\n\n第二条消息：系统会自动识别标题、段落与列表，并插入自然舒适的呼吸停顿，让长文档听起来像真人播音一样流畅。',
+    podcast: '[声音:晓晓] 大家好，欢迎来到今天的对谈节目！今天我们聊聊怎么把长文档做成高质量播客。\n[声音:云健] 没错，很多人以前最头疼的就是语音一顿一顿的，或者多角色切换太麻烦。\n[声音:晓晓] 现在只要写上角色标签，系统就会自动切换播音员，还在换人处留出柔和的呼吸间隙。',
+    rhythm: '项目复盘核心结论[停顿 1秒]\n\n本次优化聚焦三个关键指标：[连读]首屏写作面积、核心操作路径、以及夜间护眼体验[/连读]。\n\n[语气:沉稳]最关键的一点是：[强调]所有高频功能一步直达，进阶参数按需展开。[/强调][恢复默认]',
+  };
+
+  function applyThemeV32(theme) {
+    const isDark = theme === 'dark';
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    const sun = $('#themeToggleBtn .icon-sun');
+    const moon = $('#themeToggleBtn .icon-moon');
+    if (sun) sun.classList.toggle('hidden', isDark);
+    if (moon) moon.classList.toggle('hidden', !isDark);
+    try { localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light'); } catch (_) { /* ignore */ }
+  }
+
+  function switchRightTab(tabName) {
+    $$('#rightTabs .right-tab').forEach((btn) => {
+      const active = btn.dataset.rtab === tabName;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    $$('.right-tab-pane').forEach((pane) => {
+      pane.classList.toggle('active', pane.dataset.rp === tabName);
+    });
+  }
+
+  function updateConfigSummaryV32() {
+    const strip = $('#configSummaryStrip');
+    if (!strip) return;
+    const voiceObj = (state.voices || []).find((v) => v.id === state.voiceId)
+      || (state.clonedVoices || []).find((v) => v.id === state.voiceId);
+    const voiceName = voiceObj ? voiceObj.name : (state.voiceId || '晓晓');
+    const rate = Number($('#rateSlider')?.value || 1).toFixed(2) + 'x';
+    const fmtSel = $('#exportFormatSelect');
+    const fmtMap = { mp3_128: 'MP3 128k', mp3_192: 'MP3 192k', mp3_320: 'MP3 320k', wav: 'WAV', m4a: 'M4A', m4b: 'M4B' };
+    const fmtLabel = state.videoMode === 'video' ? 'MP4 视频' : (fmtMap[fmtSel?.value] || 'MP3');
+    const bgmOn = !!$('#bgmEnabledToggle')?.checked;
+    const subOn = !!$('#subtitleToggle')?.checked;
+    const chapOn = !!$('#chapterToggle')?.checked;
+    const dialOn = !!$('#dialogueToggle')?.checked;
+    const autoPauseOn = !!$('#autoPauseToggle')?.checked;
+
+    // 页签状态蓝点
+    $('#tabDotAudio')?.classList.toggle('hidden', !(bgmOn || dialOn || !autoPauseOn));
+    $('#tabDotExport')?.classList.toggle('hidden', !(chapOn || state.videoMode === 'video' || fmtSel?.value === 'm4b'));
+
+    // 语速快捷按钮高亮
+    const curRate = Number($('#rateSlider')?.value || 1);
+    $$('#rateQuickPills button').forEach((b) => {
+      b.classList.toggle('active', Math.abs(Number(b.dataset.quickRate) - curRate) < 0.01);
+    });
+
+    const pills = [
+      { label: voiceName, tab: 'voice', accent: true },
+      { label: rate, tab: 'voice' },
+      { label: fmtLabel, tab: 'export', accent: state.videoMode === 'video' },
+    ];
+    if (subOn && state.videoMode !== 'video') pills.push({ label: '含字幕', tab: 'export' });
+    if (bgmOn) pills.push({ label: '+BGM', tab: 'audio', accent: true });
+    if (chapOn) pills.push({ label: '分章', tab: 'export', accent: true });
+
+    strip.innerHTML = pills
+      .map((p) => `<button type="button" class="summary-pill${p.accent ? ' accent' : ''}" data-jump-tab="${p.tab}">${escapeHtml(p.label)}</button>`)
+      .join('');
+  }
+
+  function updateSampleBarVisibility() {
+    const bar = $('#sampleTemplatesBar');
+    if (!bar) return;
+    const hasText = Boolean((textArea.value || '').trim());
+    bar.classList.toggle('hidden', hasText);
+  }
+
+  function updateSelectionPopover() {
+    const pop = $('#selectionPopover');
+    if (!pop) return;
+    const info = selectionInfo();
+    const shouldShow = info.len >= 2 && info.len <= 800 && document.activeElement === textArea;
+    pop.classList.toggle('hidden', !shouldShow);
+  }
+
+  function openStudioModal(maskSel, modalSel) {
+    $(maskSel)?.classList.remove('hidden');
+    $(modalSel)?.classList.remove('hidden');
+  }
+
+  function closeStudioModal(maskSel, modalSel) {
+    $(maskSel)?.classList.add('hidden');
+    $(modalSel)?.classList.add('hidden');
+  }
+
+  function initV32() {
+    // 1. 双主题初始化与切换
+    let savedTheme = 'light';
+    try {
+      savedTheme = localStorage.getItem(THEME_STORAGE_KEY)
+        || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch (_) { /* ignore */ }
+    applyThemeV32(savedTheme);
+    $('#themeToggleBtn')?.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      applyThemeV32(next);
+    });
+
+    // 2. 新增下拉菜单（顶栏更多 / 编辑器更多 / 停顿与连读）
+    const extraMenus = [
+      ['#topMoreMenu', '#topMoreBtn'],
+      ['#editorMoreMenu', '#editorMoreBtn'],
+      ['#rhythmMenu', '#rhythmMenuBtn'],
+    ];
+    extraMenus.forEach(([mSel, bSel]) => {
+      const btn = $(bSel);
+      if (!btn) return;
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const menu = $(mSel);
+        if (!menu) return;
+        const willOpen = menu.classList.contains('hidden');
+        extraMenus.forEach(([om, ob]) => {
+          $(om)?.classList.add('hidden');
+          $(ob)?.setAttribute('aria-expanded', 'false');
+        });
+        menu.classList.toggle('hidden', !willOpen);
+        btn.setAttribute('aria-expanded', String(willOpen));
+      });
+    });
+    document.addEventListener('click', (ev) => {
+      extraMenus.forEach(([mSel, bSel]) => {
+        const menu = $(mSel);
+        const btn = $(bSel);
+        if (menu && !menu.classList.contains('hidden') && !menu.contains(ev.target) && !btn?.contains(ev.target)) {
+          menu.classList.add('hidden');
+          btn?.setAttribute('aria-expanded', 'false');
+        }
+      });
+    });
+
+    // 快捷标签栏显隐切换
+    $('#toggleQuickbarBtn')?.addEventListener('click', () => {
+      const qb = $('#tagQuickbar');
+      if (qb) qb.classList.toggle('hidden');
+      $('#editorMoreMenu')?.classList.add('hidden');
+    });
+
+    // 3. 右侧三页签 + 摘要条点击跳转 + 语速快捷刻度
+    $('#rightTabs')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-rtab]');
+      if (!btn) return;
+      switchRightTab(btn.dataset.rtab);
+    });
+    $('#configSummaryStrip')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-jump-tab]');
+      if (!btn) return;
+      switchRightTab(btn.dataset.jumpTab);
+    });
+    $('#rateQuickPills')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-quick-rate]');
+      if (!btn) return;
+      const slider = $('#rateSlider');
+      if (!slider) return;
+      slider.value = btn.dataset.quickRate;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      updateConfigSummaryV32();
+    });
+
+    // 监听可能改变摘要条的参数控件
+    [
+      '#rateSlider', '#exportFormatSelect', '#bgmEnabledToggle',
+      '#subtitleToggle', '#chapterToggle', '#dialogueToggle', '#autoPauseToggle',
+      '#exportAudioMode', '#exportVideoMode', '#scenePresetSelect',
+    ].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      el.addEventListener('change', updateConfigSummaryV32);
+      el.addEventListener('input', updateConfigSummaryV32);
+      el.addEventListener('click', () => setTimeout(updateConfigSummaryV32, 0));
+    });
+    $('#voiceGrid')?.addEventListener('click', () => setTimeout(updateConfigSummaryV32, 0));
+    window.addEventListener('doc2audio:engine-changed', () => setTimeout(updateConfigSummaryV32, 200));
+    updateConfigSummaryV32();
+
+    // 4. 全画布拖拽蒙层（整个左侧区域直接拖入文件）
+    const leftPanel = $('#singleLeftPanel');
+    const overlay = $('#globalDropOverlay');
+    if (leftPanel && overlay) {
+      let dragDepth = 0;
+      leftPanel.addEventListener('dragenter', (ev) => {
+        if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes('Files')) return;
+        ev.preventDefault();
+        dragDepth += 1;
+        overlay.classList.remove('hidden');
+      });
+      leftPanel.addEventListener('dragover', (ev) => {
+        if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes('Files')) return;
+        ev.preventDefault();
+      });
+      leftPanel.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) overlay.classList.add('hidden');
+      });
+      leftPanel.addEventListener('drop', (ev) => {
+        dragDepth = 0;
+        overlay.classList.add('hidden');
+        if (ev.target && ev.target.closest && ev.target.closest('#dropzone')) return;
+        const files = ev.dataTransfer && ev.dataTransfer.files;
+        if (!files || !files.length) return;
+        ev.preventDefault();
+        const file = files[0];
+        if (file.name.toLowerCase().endsWith('.d2a')) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            try { openProjectPayload(JSON.parse(String(reader.result))); }
+            catch (err) { toast('工程文件解析失败：' + err.message, true); }
+          };
+          reader.readAsText(file, 'utf-8');
+          return;
+        }
+        uploadFile(file);
+      });
+    }
+
+    // 5. 空态一键试玩示例
+    $('#sampleTemplatesBar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-sample]');
+      if (!btn) return;
+      const sample = V32_SAMPLES[btn.dataset.sample];
+      if (!sample) return;
+      textArea.value = sample;
+      textArea.dispatchEvent(new Event('input', { bubbles: true }));
+      updateStats();
+      updateSampleBarVisibility();
+      toast('已填入示例文稿，可直接点击右下角生成或划选文字试听');
+    });
+    textArea.addEventListener('input', updateSampleBarVisibility);
+    updateSampleBarVisibility();
+
+    // 6. 选中文字悬浮气泡工具条
+    const pop = $('#selectionPopover');
+    if (pop) {
+      ['mouseup', 'keyup', 'select'].forEach((evName) => {
+        textArea.addEventListener(evName, () => setTimeout(updateSelectionPopover, 20));
+      });
+      textArea.addEventListener('blur', () => {
+        setTimeout(() => {
+          if (!pop.contains(document.activeElement)) pop.classList.add('hidden');
+        }, 120);
+      });
+      pop.addEventListener('mousedown', (ev) => ev.preventDefault());
+      pop.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-sel-act]');
+        if (!btn) return;
+        const act = btn.dataset.selAct;
+        if (act === 'preview') {
+          toggleSelectionPreview();
+        } else if (act === 'emphasis') {
+          wrapSelection('[强调]', '[/强调]');
+        } else if (act === 'flow') {
+          toggleNoPause();
+        } else if (act === 'slow') {
+          wrapSelection('[语速 0.9x]', '[恢复语速]');
+        } else if (act === 'female') {
+          wrapSelection('[女声]', '[默认声音]');
+        } else if (act === 'male') {
+          wrapSelection('[男声]', '[默认声音]');
+        }
+        pop.classList.add('hidden');
+      });
+    }
+
+    // 7. 专注写作模式
+    $('#focusModeBtn')?.addEventListener('click', () => {
+      const on = document.body.classList.toggle('focus-mode');
+      toast(on ? '已进入专注写作模式（按 Esc 或 Ctrl+Shift+F 退出）' : '已退出专注写作模式');
+    });
+
+    // 8. 底部成品条与宽屏工作室弹窗接线
+    $('#closeResultDockBtn')?.addEventListener('click', () => {
+      $('#playerArea')?.classList.add('hidden');
+      document.body.classList.remove('has-result-dock');
+    });
+
+    const studioBindings = [
+      ['#closeSubtitleStudio', '#subtitleStudioMask', '#subtitleStudioModal'],
+      ['#closeChapterStudio', '#chapterStudioMask', '#chapterStudioModal'],
+      ['#closeSlideStudio', '#slideStudioMask', '#slideStudioModal'],
+      ['#closeVideoStudio', '#videoStudioMask', '#videoStudioModal'],
+      ['#closeShortcuts', '#shortcutsMask', '#shortcutsModal'],
+    ];
+    studioBindings.forEach(([closeSel, maskSel, modalSel]) => {
+      const closeFn = () => {
+        closeStudioModal(maskSel, modalSel);
+        if (modalSel === '#subtitleStudioModal') state.subtitleEditorOpen = false;
+      };
+      $(closeSel)?.addEventListener('click', closeFn);
+      $(maskSel)?.addEventListener('click', closeFn);
+    });
+
+    $('#openChapterStudioBtn')?.addEventListener('click', () => openStudioModal('#chapterStudioMask', '#chapterStudioModal'));
+    $('#openSlideStudioBtn')?.addEventListener('click', () => openStudioModal('#slideStudioMask', '#slideStudioModal'));
+    $('#openSlideStudioTopBtn')?.addEventListener('click', () => openStudioModal('#slideStudioMask', '#slideStudioModal'));
+    $('#openVideoStudioBtn')?.addEventListener('click', () => openStudioModal('#videoStudioMask', '#videoStudioModal'));
+    $('#shortcutsBtn')?.addEventListener('click', () => {
+      $('#topMoreMenu')?.classList.add('hidden');
+      openStudioModal('#shortcutsMask', '#shortcutsModal');
+    });
+
+    // PPT 导入后同步显示顶部「逐页讲稿」按钮
+    const origPptxObserver = $('#videoModeSwitch');
+    if (origPptxObserver && typeof MutationObserver !== 'undefined') {
+      const mo = new MutationObserver(() => {
+        const hasPptx = !origPptxObserver.classList.contains('hidden');
+        $('#openSlideStudioTopBtn')?.classList.toggle('hidden', !hasPptx);
+        updateConfigSummaryV32();
+      });
+      mo.observe(origPptxObserver, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    // 9. 批量转换视图：状态筛选 + 一键重试全部失败
+    let currentBatchFilter = 'all';
+    function applyBatchTableFilter() {
+      const tbody = $('#batchTableBody');
+      if (!tbody) return;
+      let failedCount = 0;
+      Array.from(tbody.querySelectorAll('tr')).forEach((tr) => {
+        if (tr.classList.contains('batch-empty')) return;
+        const txt = tr.textContent || '';
+        const isFailed = txt.includes('失败');
+        const isDone = txt.includes('完成');
+        if (isFailed) failedCount += 1;
+        const visible = currentBatchFilter === 'all'
+          || (currentBatchFilter === 'failed' && isFailed)
+          || (currentBatchFilter === 'done' && isDone);
+        tr.classList.toggle('hidden', !visible);
+      });
+      $('#batchRetryFailedBtn')?.classList.toggle('hidden', failedCount === 0);
+    }
+    $('#batchFilterBar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-bfilter]');
+      if (!btn) return;
+      currentBatchFilter = btn.dataset.bfilter;
+      $$('#batchFilterBar button').forEach((b) => b.classList.toggle('active', b === btn));
+      applyBatchTableFilter();
+    });
+    $('#batchRetryFailedBtn')?.addEventListener('click', () => {
+      const failedItems = (state.batchItems || []).filter((it) => it.status === 'failed');
+      if (!failedItems.length) return;
+      failedItems.forEach((it) => batchRetry(it));
+      toast(`已重新提交 ${failedItems.length} 个失败任务`);
+    });
+    const batchTbody = $('#batchTableBody');
+    if (batchTbody && typeof MutationObserver !== 'undefined') {
+      new MutationObserver(applyBatchTableFilter).observe(batchTbody, { childList: true });
+    }
+
+    // 10. 全局效率快捷键
+    document.addEventListener('keydown', (ev) => {
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && ev.key === 'Enter') {
+        ev.preventDefault();
+        if (state.mode === 'single') {
+          if (state.videoMode === 'video') startVideoGenerate();
+          else startGenerate();
+        } else {
+          batchStart();
+        }
+        return;
+      }
+      if (mod && !ev.shiftKey && ev.key.toLowerCase() === 's') {
+        ev.preventDefault();
+        saveProject();
+        return;
+      }
+      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'l') {
+        ev.preventDefault();
+        $('#cleanBtn')?.click();
+        return;
+      }
+      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        $('#focusModeBtn')?.click();
+        return;
+      }
+      if (mod && ev.shiftKey && ev.key.toLowerCase() === 'h') {
+        ev.preventDefault();
+        const drawer = $('#historyDrawer');
+        if (drawer?.classList.contains('open')) closeDrawer();
+        else openDrawer();
+        return;
+      }
+      if (!mod && ev.key === '?' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+        ev.preventDefault();
+        openStudioModal('#shortcutsMask', '#shortcutsModal');
+        return;
+      }
+      if (ev.key === 'Escape') {
+        let closedAny = false;
+        studioBindings.forEach(([, maskSel, modalSel]) => {
+          const modal = $(modalSel);
+          if (modal && !modal.classList.contains('hidden')) {
+            closeStudioModal(maskSel, modalSel);
+            if (modalSel === '#subtitleStudioModal') state.subtitleEditorOpen = false;
+            closedAny = true;
+          }
+        });
+        if (!closedAny && document.body.classList.contains('focus-mode')) {
+          document.body.classList.remove('focus-mode');
+        }
+      }
+    });
+  }
 
   init();
 })();
