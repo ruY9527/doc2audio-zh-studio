@@ -430,6 +430,7 @@
     try {
       const data = await api('/api/voices');
       state.voices = data.voices || [];
+      state.extraVoices = data.extra_voices || [];
       const female = state.voices.find((v) => v.gender === 'female' && v.recommended) || state.voices[0];
       if (female) state.selectedVoice = female.id;
       renderVoices();
@@ -474,12 +475,13 @@
   }
 
   function renderVoices() {
-    bindVoiceGrid(
-      $('#voiceGrid'),
-      state.voices.filter((v) => v.gender === state.gender),
-      state.selectedVoice,
-      selectVoice
-    );
+    let list;
+    if (state.gender === 'dialect' || state.gender === 'foreign') {
+      list = (state.extraVoices || []).filter((v) => v.group === state.gender);
+    } else {
+      list = state.voices.filter((v) => v.gender === state.gender);
+    }
+    bindVoiceGrid($('#voiceGrid'), list, state.selectedVoice, selectVoice);
   }
 
   function selectVoice(voiceId) {
@@ -1456,6 +1458,15 @@
       voice_mastering: $('#masteringPresetSelect')?.value || 'raw',
       intro_id: $('#introJingleSelect')?.value || '',
       outro_id: $('#outroJingleSelect')?.value || '',
+      metadata: {
+        title: ($('#filenameInput')?.value || '').trim(),
+        artist: ($('#metaArtistInput')?.value || '').trim(),
+        album: ($('#metaAlbumInput')?.value || '').trim(),
+        comment: ($('#metaCommentInput')?.value || '').trim(),
+      },
+      auto_bilingual: !!$('#autoBilingualToggle')?.checked,
+      study_repeat: Number($('#studyRepeatSelect')?.value || 1),
+      study_pause_sec: Number($('#studyPauseInput')?.value || 0),
     };
 
     setBusy(true);
@@ -2905,7 +2916,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '3.3.0',
+      app_version: '3.4.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -3488,6 +3499,7 @@
     initV25();
     initV32();
     initV33();
+    initV34();
   }
 
   /* ============================================================
@@ -4052,7 +4064,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v3.3';
+      $('#versionBadge').textContent = 'v3.4';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -4060,11 +4072,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '3.3'} 桌面版` : `v${info.app_version || '3.3'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '3.4'} 桌面版` : `v${info.app_version || '3.4'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.3.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.4.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
@@ -4887,6 +4899,377 @@
       } finally {
         btn.disabled = false;
         btn.textContent = '提取正文';
+      }
+    });
+  }
+
+  /* ============================================================
+     V3.4.0：可视化波形条 / 单段热重录 / 播客发布套件 / 自动监听 / 大纲 / A/B 对比
+     ============================================================ */
+  function refreshOutlineV34() {
+    const listEl = $('#outlineList');
+    if (!listEl) return;
+    const lines = (textArea.value || '').split('\n');
+    const headingRe = /^(?:#{1,4}\s+.+|第\s*[一二三四五六七八九十百千0-9]+\s*[章节篇部讲节回卷].*|[一二三四五六七八九十]+[、.．]\s*.+|\d+(?:\.\d+){0,2}\s+\S.*)$/;
+    const headings = [];
+    let offset = 0;
+    lines.forEach((line, idx) => {
+      const s = line.trim();
+      if (s && s.length <= 42 && headingRe.test(s)) {
+        headings.push({ title: s.replace(/^#+\s*/, ''), pos: offset, line: idx + 1 });
+      }
+      offset += line.length + 1;
+    });
+    if (!headings.length) {
+      listEl.innerHTML = '<p class="muted" style="padding:10px 6px;">未检测到明显标题（支持 # 标题、第X章、一、 等格式）</p>';
+      return;
+    }
+    listEl.innerHTML = headings
+      .map((h) => `<button type="button" class="outline-item" data-jump-pos="${h.pos}" title="第 ${h.line} 行：${escapeHtml(h.title)}">${escapeHtml(h.title)}</button>`)
+      .join('');
+    listEl.querySelectorAll('button[data-jump-pos]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pos = Number(btn.dataset.jumpPos || 0);
+        textArea.focus();
+        textArea.setSelectionRange(pos, pos);
+        const ratio = pos / Math.max(1, (textArea.value || '').length);
+        textArea.scrollTop = Math.max(0, textArea.scrollHeight * ratio - 60);
+      });
+    });
+  }
+
+  async function drawWaveformV34(audioFilename) {
+    const canvas = $('#waveformCanvas');
+    if (!canvas || !audioFilename) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    try {
+      const data = await api(`/api/audio/${encodeURIComponent(audioFilename)}/peaks?bars=200`);
+      const peaks = data.peaks || [];
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const isDark = document.documentElement.dataset.theme === 'dark';
+      ctx.fillStyle = isDark ? '#3b82f6' : '#2563eb';
+      const barW = w / Math.max(1, peaks.length);
+      peaks.forEach((p, i) => {
+        const barH = Math.max(4, p * (h - 12));
+        const x = i * barW;
+        const y = (h - barH) / 2;
+        ctx.fillRect(x, y, Math.max(1.5, barW - 1.2), barH);
+      });
+      canvas.onclick = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        const audio = $('#player');
+        if (audio && audio.duration && Number.isFinite(audio.duration)) {
+          audio.currentTime = audio.duration * frac;
+          audio.play().catch(() => {});
+        }
+      };
+    } catch (_) { /* ignore */ }
+  }
+
+  async function resynthesizeSegmentV34(taskId, oldText, newText, btn) {
+    if (!taskId) {
+      toast('当前记录缺少任务清单，请重新点击生成一次', true);
+      return;
+    }
+    btn.disabled = true;
+    const prevLabel = btn.textContent;
+    btn.textContent = '⚡ 重录中…';
+    try {
+      const data = await api(`/api/tasks/${encodeURIComponent(taskId)}/resynthesize-segment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ old_text: oldText, new_text: newText }),
+      });
+      if (data.updated_text) {
+        textArea.value = data.updated_text;
+        textArea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (data.result) {
+        onComplete(data.result);
+        drawWaveformV34(data.result.audio_filename);
+        toast('⚡ 单段热重录完成，成品与字幕已同步更新！');
+      }
+    } catch (err) {
+      toast('热重录失败：' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
+  }
+
+  async function openPublishKitV34() {
+    const res = state.currentResult;
+    if (!res || !res.audio_filename) {
+      toast('请先生成一段音频后再使用播客发布套件', true);
+      return;
+    }
+    $('#publishPackageResult')?.classList.add('hidden');
+    openStudioModal('#publishKitMask', '#publishKitModal');
+    const ta = $('#shownotesTextarea');
+    if (ta) ta.value = '正在生成章节时间轴…';
+    try {
+      const data = await api('/api/publish/shownotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: ($('#filenameInput')?.value || '').trim() || res.filename || res.audio_filename,
+          artist: ($('#metaArtistInput')?.value || '').trim(),
+          description: ($('#metaCommentInput')?.value || '').trim(),
+          duration_label: res.duration_label || '',
+          chapters: res.chapters_timeline || [],
+          style: 'markdown',
+        }),
+      });
+      if (ta) ta.value = data.shownotes || '';
+    } catch (err) {
+      if (ta) ta.value = '生成失败：' + (err.message || '');
+    }
+  }
+
+  async function loadWatchFolderV34() {
+    try {
+      const [cfg, logData] = await Promise.all([api('/api/watch/config'), api('/api/watch/logs')]);
+      if ($('#watchInputDir')) $('#watchInputDir').value = cfg.input_dir || '';
+      if ($('#watchOutputDir')) $('#watchOutputDir').value = cfg.output_dir || '';
+      if ($('#watchStatusText')) $('#watchStatusText').textContent = cfg.running ? '🟢 正在监听' : '已停止';
+      const list = $('#watchLogsList');
+      if (list) {
+        const logs = logData.logs || [];
+        list.innerHTML = logs.length
+          ? logs.map((l) => `<div class="inspect-card"><div class="inspect-desc"><b>[${escapeHtml(l.time)}]</b> ${escapeHtml(l.message)}</div></div>`).join('')
+          : '<p class="muted">暂无自动处理日志</p>';
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  function populateAbSelectsV34() {
+    const all = [...(state.voices || []), ...(state.extraVoices || []), ...(state.clonedVoices || [])];
+    const html = all.map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join('');
+    if ($('#abVoiceA')) $('#abVoiceA').innerHTML = html;
+    if ($('#abVoiceB')) {
+      $('#abVoiceB').innerHTML = html;
+      if (all.length > 1) $('#abVoiceB').selectedIndex = 1;
+    }
+  }
+
+  function initV34() {
+    // 1. 可折叠长文大纲导航
+    const sidebar = $('#outlineSidebar');
+    $('#outlineToggleBtn')?.addEventListener('click', () => {
+      if (!sidebar) return;
+      sidebar.classList.toggle('hidden');
+      if (!sidebar.classList.contains('hidden')) refreshOutlineV34();
+    });
+    $('#closeOutlineBtn')?.addEventListener('click', () => sidebar?.classList.add('hidden'));
+    textArea.addEventListener('input', () => {
+      if (sidebar && !sidebar.classList.contains('hidden')) refreshOutlineV34();
+    });
+
+    // 2. 升级分段工作台：打开时加载可视化波形 + 内联热重录按钮
+    $('#openSegmentStudioBtn')?.addEventListener('click', () => {
+      const res = state.currentResult;
+      if (res && res.audio_filename) {
+        drawWaveformV34(res.audio_filename);
+        const listEl = $('#segmentStudioList');
+        const segs = res.segments_preview || [];
+        if (listEl && segs.length) {
+          listEl.innerHTML = segs.map((s) => `
+            <div class="inspect-card">
+              <div class="inspect-main">
+                <div class="inspect-head">
+                  <span class="inspect-term">第 ${s.index + 1} 段</span>
+                  <span class="inspect-tag">${escapeHtml(s.voice_id || '')}</span>
+                  <span class="muted">${Number(s.rate || 1).toFixed(2)}x</span>
+                </div>
+                <input type="text" class="seg-edit-input" style="width:100%;margin-top:4px;" value="${escapeHtml(s.text || '')}" data-old-text="${escapeHtml(s.text || '')}" />
+              </div>
+              <div class="inspect-ops">
+                <button type="button" class="btn btn-primary btn-xs" data-rerec-btn="1">⚡ 热重录</button>
+              </div>
+            </div>
+          `).join('');
+          listEl.querySelectorAll('button[data-rerec-btn]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const card = btn.closest('.inspect-card');
+              const inp = card?.querySelector('.seg-edit-input');
+              if (!inp) return;
+              resynthesizeSegmentV34(res.task_id || state.taskId, inp.dataset.oldText || '', inp.value || '', btn);
+            });
+          });
+        }
+      }
+    });
+
+    // 3. 播客发布套件
+    const closePub = () => closeStudioModal('#publishKitMask', '#publishKitModal');
+    $('#openPublishKitBtn')?.addEventListener('click', openPublishKitV34);
+    $('#closePublishKit')?.addEventListener('click', closePub);
+    $('#publishKitCancelBtn')?.addEventListener('click', closePub);
+    $('#publishKitMask')?.addEventListener('click', closePub);
+    $('#copyShownotesBtn')?.addEventListener('click', async () => {
+      const val = $('#shownotesTextarea')?.value || '';
+      try {
+        await navigator.clipboard.writeText(val);
+        toast('已复制 Shownotes 章节时间轴');
+      } catch (_) {
+        toast('请手动全选复制', true);
+      }
+    });
+    $('#publishPackageBtn')?.addEventListener('click', async () => {
+      const res = state.currentResult;
+      if (!res || !res.audio_filename) return;
+      const btn = $('#publishPackageBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在打包…';
+      try {
+        const out = await api('/api/publish/package', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audio_filename: res.audio_filename,
+            title: ($('#filenameInput')?.value || '').trim() || res.filename || res.audio_filename,
+            artist: ($('#metaArtistInput')?.value || '').trim(),
+            album: ($('#metaAlbumInput')?.value || '').trim(),
+            description: ($('#metaCommentInput')?.value || '').trim(),
+            chapters: res.chapters_timeline || [],
+            duration_ms: res.duration_ms || 0,
+            duration_label: res.duration_label || '',
+            subtitles: res.subtitles || {},
+            cover_data_url: state.coverDataUrl || '',
+          }),
+        });
+        const box = $('#publishPackageResult');
+        if (box) {
+          box.classList.remove('hidden');
+          box.innerHTML = `✅ 发布包已生成！<a href="${out.download_url}" download="${escapeHtml(out.zip_filename)}">⬇ 下载 ${escapeHtml(out.zip_filename)}</a>`;
+        }
+        toast('播客单集发布包已就绪');
+      } catch (err) {
+        toast('打包失败：' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '📦 一键导出播客单集包 (.zip)';
+      }
+    });
+
+    // 4. 自动监控文件夹
+    const closeWatch = () => closeStudioModal('#watchFolderMask', '#watchFolderModal');
+    $('#watchFolderBtn')?.addEventListener('click', () => {
+      $('#topMoreMenu')?.classList.add('hidden');
+      openStudioModal('#watchFolderMask', '#watchFolderModal');
+      loadWatchFolderV34();
+    });
+    $('#closeWatchFolder')?.addEventListener('click', closeWatch);
+    $('#watchFolderMask')?.addEventListener('click', closeWatch);
+    $('#watchSaveBtn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/watch/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            input_dir: ($('#watchInputDir')?.value || '').trim(),
+            output_dir: ($('#watchOutputDir')?.value || '').trim(),
+            voice_id: state.selectedVoice,
+            rate: state.rate,
+            export_format: $('#exportFormatSelect')?.value || 'mp3_128',
+            voice_mastering: $('#masteringPresetSelect')?.value || 'raw',
+          }),
+        });
+        toast('监听配置已保存');
+        loadWatchFolderV34();
+      } catch (err) {
+        toast(err.message || '保存失败', true);
+      }
+    });
+    $('#watchStartBtn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/watch/start', { method: 'POST' });
+        toast('已启动自动监听文件夹');
+        loadWatchFolderV34();
+      } catch (err) {
+        toast(err.message || '启动失败', true);
+      }
+    });
+    $('#watchStopBtn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/watch/stop', { method: 'POST' });
+        toast('已停止自动监听');
+        loadWatchFolderV34();
+      } catch (err) {
+        toast(err.message || '停止失败', true);
+      }
+    });
+
+    // 5. A/B 声音与母带对比实验室
+    const closeAb = () => closeStudioModal('#abCompareMask', '#abCompareModal');
+    const openAb = () => {
+      $('#editorMoreMenu')?.classList.add('hidden');
+      populateAbSelectsV34();
+      const sel = selectionInfo();
+      if (sel.len >= 4 && sel.len <= 100 && $('#abCompareText')) {
+        $('#abCompareText').value = sel.text;
+      }
+      openStudioModal('#abCompareMask', '#abCompareModal');
+    };
+    $('#abCompareBtn')?.addEventListener('click', openAb);
+    $('#abCompareQuickBtn')?.addEventListener('click', openAb);
+    $('#closeAbCompare')?.addEventListener('click', closeAb);
+    $('#abCompareCancelBtn')?.addEventListener('click', closeAb);
+    $('#abCompareMask')?.addEventListener('click', closeAb);
+    $('#abCompareRunBtn')?.addEventListener('click', async () => {
+      const text = ($('#abCompareText')?.value || '').trim();
+      if (!text) {
+        toast('请输入试听短句', true);
+        return;
+      }
+      const btn = $('#abCompareRunBtn');
+      const box = $('#abCompareResults');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在合成对比…';
+      if (box) box.innerHTML = '<p class="muted">正在并发合成方案 A 与方案 B…</p>';
+      try {
+        const data = await api('/api/ab-compare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            candidates: [
+              { label: '方案 A', voice_id: $('#abVoiceA')?.value, rate: state.rate, voice_mastering: $('#abMasterA')?.value || 'raw' },
+              { label: '方案 B', voice_id: $('#abVoiceB')?.value, rate: state.rate, voice_mastering: $('#abMasterB')?.value || 'raw' },
+            ],
+          }),
+        });
+        if (box) {
+          box.innerHTML = (data.items || []).map((it) => `
+            <div class="inspect-card">
+              <div class="inspect-main">
+                <div class="inspect-head"><span class="inspect-term">${escapeHtml(it.label)}</span><span class="inspect-tag">${escapeHtml(it.voice_id)} · ${escapeHtml(it.voice_mastering)}</span></div>
+                <audio controls src="${it.audio_url}" style="width:100%;height:34px;margin-top:6px;"></audio>
+              </div>
+              <div class="inspect-ops">
+                <button type="button" class="btn btn-primary btn-xs" data-pick-voice="${escapeHtml(it.voice_id)}" data-pick-master="${escapeHtml(it.voice_mastering)}">选用此方案</button>
+              </div>
+            </div>
+          `).join('');
+          box.querySelectorAll('button[data-pick-voice]').forEach((pb) => {
+            pb.addEventListener('click', () => {
+              selectVoice(pb.dataset.pickVoice);
+              if ($('#masteringPresetSelect')) $('#masteringPresetSelect').value = pb.dataset.pickMaster || 'raw';
+              updateConfigSummaryV32();
+              closeAb();
+              toast('已切换为所选播音员与母带方案');
+            });
+          });
+        }
+      } catch (err) {
+        if (box) box.innerHTML = `<p class="danger-text">对比失败：${escapeHtml(err.message || '')}</p>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '▶ 开始并发对比试听';
       }
     });
   }

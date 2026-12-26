@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 APP_VERSION = VERSION
 
 
@@ -535,6 +535,10 @@ def resolve_voice_token(token: str) -> Optional[str]:
         return hit
     if raw in RETIRED_VOICE_IDS:
         return RETIRED_VOICE_IDS[raw]
+    # V3.4：方言与多语种扩展音色
+    extra_hit = EXTRA_VOICE_ALIASES.get(low)
+    if extra_hit:
+        return extra_hit
     # V3.1：支持按名称或 ID 解析本地克隆声音（[声音:王总讲解音]）
     try:
         from .voice_cloning import voice_cloning_manager
@@ -552,7 +556,7 @@ def voice_display_name(voice_id: str) -> str:
     raw = (voice_id or "").strip()
     if not raw:
         return ""
-    meta = VOICE_MAP.get(raw)
+    meta = VOICE_MAP.get(raw) or EXTRA_VOICE_MAP.get(raw)
     if meta:
         return meta["name"]
     redirected = RETIRED_VOICE_IDS.get(raw)
@@ -785,3 +789,28 @@ def desktop_info() -> Dict[str, Any]:
         "bundled_ffmpeg": str(BUNDLED_FFMPEG),
         "bundled_ffmpeg_exists": BUNDLED_FFMPEG.exists(),
     }
+
+
+# ----------------------------------------------------------------------------
+# V3.4.0：方言与多语种扩展播音员（保留原有 8 位普通话 VOICES 零破坏）
+# ----------------------------------------------------------------------------
+EXTRA_VOICES: List[Dict[str, Any]] = [
+    {"id": "zh-HK-HiuGaaiNeural", "name": "晓佳(粤语)", "gender": "female", "gender_label": "女声", "group": "dialect", "lang": "zh-HK", "style": "自然流畅香港粤语女声", "aliases": ["晓佳", "粤语女声", "hiugaai"]},
+    {"id": "zh-HK-WanLungNeural", "name": "云龙(粤语)", "gender": "male", "gender_label": "男声", "group": "dialect", "lang": "zh-HK", "style": "沉稳清晰香港粤语男声", "aliases": ["云龙", "粤语男声", "wanlung"]},
+    {"id": "zh-TW-HsiaoChenNeural", "name": "晓臻(台湾)", "gender": "female", "gender_label": "女声", "group": "dialect", "lang": "zh-TW", "style": "柔和亲切台湾国语女声", "aliases": ["晓臻", "台湾女声", "hsiaochen"]},
+    {"id": "zh-TW-YunJheNeural", "name": "云哲(台湾)", "gender": "male", "gender_label": "男声", "group": "dialect", "lang": "zh-TW", "style": "自然温和台湾国语男声", "aliases": ["云哲", "台湾男声", "yunjhe"]},
+    {"id": "en-US-JennyNeural", "name": "Jenny (美式)", "gender": "female", "gender_label": "女声", "group": "foreign", "lang": "en-US", "style": "标准美式英语女声，适合双语精听", "aliases": ["jenny", "英语女声", "美式女声"]},
+    {"id": "en-US-GuyNeural", "name": "Guy (美式)", "gender": "male", "gender_label": "男声", "group": "foreign", "lang": "en-US", "style": "自然美式英语播客男声", "aliases": ["guy", "英语男声", "美式男声"]},
+    {"id": "en-GB-SoniaNeural", "name": "Sonia (英式)", "gender": "female", "gender_label": "女声", "group": "foreign", "lang": "en-GB", "style": "纯正英伦英语女声", "aliases": ["sonia", "英式女声"]},
+    {"id": "en-GB-RyanNeural", "name": "Ryan (英式)", "gender": "male", "gender_label": "男声", "group": "foreign", "lang": "en-GB", "style": "醇厚英伦英语男声", "aliases": ["ryan", "英式男声"]},
+    {"id": "ja-JP-NanamiNeural", "name": "Nanami (日语)", "gender": "female", "gender_label": "女声", "group": "foreign", "lang": "ja-JP", "style": "标准东京日语女声", "aliases": ["nanami", "日语女声"]},
+    {"id": "ja-JP-KeitaNeural", "name": "Keita (日语)", "gender": "male", "gender_label": "男声", "group": "foreign", "lang": "ja-JP", "style": "自然清朗日语男声", "aliases": ["keita", "日语男声"]},
+]
+
+EXTRA_VOICE_MAP: Dict[str, Dict[str, Any]] = {v["id"]: v for v in EXTRA_VOICES}
+EXTRA_VOICE_ALIASES: Dict[str, str] = {}
+for _ev in EXTRA_VOICES:
+    EXTRA_VOICE_ALIASES[_ev["id"].lower()] = _ev["id"]
+    EXTRA_VOICE_ALIASES[_ev["name"].lower()] = _ev["id"]
+    for _al in _ev.get("aliases") or []:
+        EXTRA_VOICE_ALIASES[str(_al).lower()] = _ev["id"]

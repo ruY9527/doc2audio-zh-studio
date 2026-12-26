@@ -248,6 +248,12 @@ async def render_document(
     intro_id: str = "",
     outro_id: str = "",
     intro_crossfade_ms: int = 400,
+    metadata: Optional[Dict[str, Any]] = None,
+    auto_bilingual: bool = False,
+    en_voice: str = "en-US-JennyNeural",
+    ja_voice: str = "ja-JP-NanamiNeural",
+    study_repeat: int = 1,
+    study_pause_sec: float = 0.0,
 ) -> Tuple[Dict[str, Any], int]:
     """把一份文档渲染成 MP3（可含字幕、可分章），返回 ``(record, 语音块数)``。
 
@@ -271,6 +277,19 @@ async def render_document(
     body = (text or "").strip()
     if not body:
         raise ValueError("文本内容为空，请先输入或上传文档。")
+
+    # V3.4.0：双语自动切声与外语精听跟读编排
+    if auto_bilingual or int(study_repeat or 1) > 1 or float(study_pause_sec or 0) > 0:
+        from .bilingual import apply_bilingual_and_study_mode
+
+        body = apply_bilingual_and_study_mode(
+            body,
+            auto_bilingual=auto_bilingual,
+            en_voice=en_voice,
+            ja_voice=ja_voice,
+            study_repeat=study_repeat,
+            study_pause_sec=study_pause_sec,
+        )
 
     chapters = split_chapters(body, blocks=blocks) if split_by_chapter else []
     loop = asyncio.get_running_loop()
@@ -401,6 +420,7 @@ async def render_document(
         intro_id=intro_id,
         outro_id=outro_id,
         intro_crossfade_ms=intro_crossfade_ms,
+        metadata=metadata,
     )
     total_segments = result["segment_count"]
     record = _build_record(
@@ -431,6 +451,7 @@ async def render_document(
     record["cache_hits"] = int(result.get("cache_hits") or 0)
     record["voice_mastering"] = voice_mastering
     record["segments_preview"] = result.get("segments_preview") or []
+    record["chapters_timeline"] = result.get("chapters_timeline") or []
     add_history(record)
     report(100, "合成完成")
     return record, total_segments
@@ -463,6 +484,7 @@ async def render_single_track(
     intro_id: str = "",
     outro_id: str = "",
     intro_crossfade_ms: int = 400,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """渲染一条音轨（单章或单文件）：合成 → 拼接 → BGM 后期 → 导出 → 字幕。"""
 
@@ -647,6 +669,15 @@ async def render_single_track(
         lambda: export_audio(final_audio, dest, fmt, bitrate=mp3_bitrate, **export_kwargs),
     )
 
+    # V3.4.0：MP3/M4A 注入 ID3/MP4 标题/作者/专辑/简介与封面元数据
+    if metadata and fmt != "m4b":
+        from .publisher import inject_audio_metadata
+
+        await loop.run_in_executor(
+            None,
+            lambda: inject_audio_metadata(dest, metadata, cover_path=cover_path),
+        )
+
     subtitles: Dict[str, str] = {}
     subtitle_urls: Dict[str, str] = {}
     if generate_subtitles:
@@ -702,6 +733,7 @@ async def render_single_track(
         "segment_count": len(jobs),
         "cache_hits": int(cache_stats.get("hits") or 0),
         "segments_preview": segments_preview,
+        "chapters_timeline": stats.get("chapters") or [],
         "subtitles": subtitles,
         "subtitle_urls": subtitle_urls,
         "export_format": fmt,
@@ -879,6 +911,12 @@ class TaskManager:
         intro_id: str = "",
         outro_id: str = "",
         intro_crossfade_ms: int = 400,
+        metadata: Optional[Dict[str, Any]] = None,
+        auto_bilingual: bool = False,
+        en_voice: str = "en-US-JennyNeural",
+        ja_voice: str = "ja-JP-NanamiNeural",
+        study_repeat: int = 1,
+        study_pause_sec: float = 0.0,
     ) -> None:
         work_dir = config.TMP_DIR / f"task_{state.task_id}"
         try:
@@ -926,7 +964,48 @@ class TaskManager:
                 intro_id=intro_id,
                 outro_id=outro_id,
                 intro_crossfade_ms=intro_crossfade_ms,
+                metadata=metadata,
+                auto_bilingual=auto_bilingual,
+                en_voice=en_voice,
+                ja_voice=ja_voice,
+                study_repeat=study_repeat,
+                study_pause_sec=study_pause_sec,
             )
+            record["task_id"] = state.task_id
+            # V3.4.0：持久化分段清单供可视化波形时间轴与单段热重录使用
+            try:
+                from .waveform_peaks import save_manifest
+
+                save_manifest(
+                    state.task_id,
+                    {
+                        "task_id": state.task_id,
+                        "text": text,
+                        "voice_id": voice_id,
+                        "rate": rate,
+                        "auto_pause": auto_pause,
+                        "pause_profile": pause_profile,
+                        "filename": filename,
+                        "source_name": source_name,
+                        "generate_subtitles": generate_subtitles,
+                        "parse_dialogue_prefix": parse_dialogue_prefix,
+                        "use_pronunciation_dict": use_pronunciation_dict,
+                        "export_format": export_format,
+                        "mp3_bitrate": mp3_bitrate,
+                        "loudnorm": loudnorm,
+                        "bgm": bgm,
+                        "voice_mastering": voice_mastering,
+                        "intro_id": intro_id,
+                        "outro_id": outro_id,
+                        "intro_crossfade_ms": intro_crossfade_ms,
+                        "metadata": metadata or {},
+                        "segments": record.get("segments_preview") or [],
+                        "audio_filename": record.get("audio_filename", ""),
+                        "subtitles": record.get("subtitles") or {},
+                    },
+                )
+            except Exception:
+                pass
             state.total_segments = state.total_segments or seg_count
             self._update(state, status=STAGE_DONE, progress=100, message="合成完成")
             state.result = record

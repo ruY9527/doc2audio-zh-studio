@@ -164,9 +164,13 @@ def inspect_pronunciation(
     raw = text or ""
     # 剥离指令标签后再扫描，避免把 [pause] / [voice:xxx] 当作英文缩写误报
     plain = text_processor.strip_control_tags(raw)
-    rules = pronunciation.list_rules() if use_pronunciation_dict else []
-    enabled_rules = [r for r in rules if r.get("enabled")]
-    covered_sources = {str(r.get("source") or "").strip(): str(r.get("replacement") or "") for r in enabled_rules}
+    rules = pronunciation.pronunciation_manager.enabled() if use_pronunciation_dict else []
+    covered_sources: Dict[str, str] = {}
+    for r in rules:
+        src = (r.get("source") if isinstance(r, dict) else getattr(r, "source", "")) or ""
+        rep = (r.get("replacement") if isinstance(r, dict) else getattr(r, "replacement", "")) or ""
+        if str(src).strip():
+            covered_sources[str(src).strip()] = str(rep)
 
     items: List[Dict[str, Any]] = []
     seen_terms: set[str] = set()

@@ -2807,3 +2807,76 @@ html[data-theme="dark"] .drawer-mask { background: rgba(2, 6, 23, 0.62); backdro
   padding: 5px 8px;
   font-size: 12px;
 }
+
+
+/* ============================================================
+   V3.4.0：可折叠大纲侧栏 / 可视化波形条 / 播客发布与 A/B 对比样式
+   ============================================================ */
+.editor-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+.outline-sidebar {
+  width: 210px;
+  flex: 0 0 210px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sub);
+}
+.outline-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.outline-item {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.outline-item:hover { background: var(--surface-hover); color: var(--primary); }
+
+.waveform-box {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+#waveformCanvas {
+  width: 100%;
+  height: 78px;
+  display: block;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.waveform-hint {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-mute);
+}

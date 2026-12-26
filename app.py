@@ -47,6 +47,11 @@ def _open_browser_later(url: str, delay: float = 1.6) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] in ("convert", "inspect"):
+        from backend.cli import run_cli
+
+        raise SystemExit(run_cli(sys.argv[1:]))
+
     parser = argparse.ArgumentParser(description="中文语音工坊 · Doc2Audio")
     parser.add_argument("--host", default=os.environ.get("DOC2AUDIO_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("DOC2AUDIO_PORT", "8000")))

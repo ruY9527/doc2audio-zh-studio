@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>中文语音工坊 · Doc2Audio</title>
-<link rel="stylesheet" href="/styles.css?v=3.3.0" />
+<link rel="stylesheet" href="/styles.css?v=3.4.0" />
 </head>
 <body>
 <header class="topbar">
@@ -15,7 +15,7 @@
       </svg>
     </div>
     <div class="brand-text">
-      <h1>中文语音工坊<span class="brand-sep">·</span><span class="brand-en">Doc2Audio</span><span class="version-badge" id="versionBadge">v3.3</span></h1>
+      <h1>中文语音工坊<span class="brand-sep">·</span><span class="brand-en">Doc2Audio</span><span class="version-badge" id="versionBadge">v3.4</span></h1>
       <p>文档与文本转流畅中文音频</p>
     </div>
   </div>
@@ -53,6 +53,9 @@
       <div class="menu menu-right hidden" id="topMoreMenu" role="menu">
         <button class="menu-item desktop-only" id="openFolderBtn" type="button" role="menuitem">
           <span>📂 打开输出目录</span>
+        </button>
+        <button class="menu-item" id="watchFolderBtn" type="button" role="menuitem">
+          <span>👁 自动监听文件夹</span>
         </button>
         <button class="menu-item" id="shortcutsBtn" type="button" role="menuitem">
           <span>⌨ 快捷键速查</span><kbd>?</kbd>
@@ -187,6 +190,7 @@
         <span class="spacer"></span>
 
         <div class="tool-cluster">
+          <button class="btn btn-ghost btn-sm" id="outlineToggleBtn" type="button" title="展开/收起文档大纲导航">📑 大纲</button>
           <button class="btn btn-ghost btn-sm" id="pronInspectBtn" type="button" title="一键扫描多音字、英文缩写与数字单位风险，生成前提前纠偏">
             🔍 体检
           </button>
@@ -200,6 +204,7 @@
             </button>
             <div class="menu menu-right hidden" id="editorMoreMenu" role="menu">
               <button class="menu-item" id="castBoardBtn" type="button" role="menuitem"><span>🎭 角色表编排（全局换声）</span></button>
+              <button class="menu-item" id="abCompareBtn" type="button" role="menuitem"><span>⚖ A/B 声音与母带对比</span></button>
               <div class="menu-sep"></div>
               <button class="menu-item" id="saveProjectBtn" type="button" role="menuitem"><span>💾 保存工程 (.d2a)</span><kbd>Ctrl+S</kbd></button>
               <button class="menu-item" id="openProjectBtn" type="button" role="menuitem"><span>📂 打开工程 (.d2a)</span></button>
@@ -239,8 +244,16 @@
         <button class="btn btn-chip sample-btn" data-sample="rhythm" type="button">✨ 停顿与强调</button>
       </div>
 
-      <!-- 满高沉浸编辑画布 + 选中悬浮气泡工具条 -->
-      <div class="editor-wrap" id="editorWrap">
+      <!-- 满高沉浸编辑画布 + 可折叠大纲侧栏 + 选中悬浮气泡工具条 -->
+      <div class="editor-stage">
+        <aside class="outline-sidebar hidden" id="outlineSidebar" aria-label="文档大纲导航">
+          <div class="outline-head">
+            <span>📑 文档大纲</span>
+            <button class="icon-btn icon-btn-sm" id="closeOutlineBtn" type="button" aria-label="收起大纲">✕</button>
+          </div>
+          <div class="outline-list" id="outlineList"></div>
+        </aside>
+        <div class="editor-wrap" id="editorWrap">
         <div class="selection-popover hidden" id="selectionPopover" role="toolbar" aria-label="选中文本快捷操作">
           <button type="button" data-sel-act="preview" title="试听选中 (Ctrl+Shift+P)">▶ 试听</button>
           <span class="pop-sep"></span>
@@ -255,6 +268,7 @@
         <div class="editor-backdrop" id="editorBackdrop" aria-hidden="true"></div>
         <textarea id="textArea" class="editor" spellcheck="false"
           placeholder="在此输入或粘贴中文内容，或直接将 Word / PPT / PDF / TXT 文件拖入此处……&#10;&#10;• 自然段整段连贯合成，绝不按逗号切碎&#10;• 划选任意句子即可浮现快捷条：试听、加强调、设连读、换角色&#10;• 按 Ctrl + Enter 一键开始生成音频"></textarea>
+      </div>
       </div>
 
       <!-- 草稿恢复提示条 & 内联反馈 -->
@@ -325,11 +339,14 @@
             <div class="card-head compact">
               <h2>播音员</h2>
               <div class="tabs" role="tablist">
-                <button class="tab active" data-gender="female" role="tab" type="button">女声 (4)</button>
-                <button class="tab" data-gender="male" role="tab" type="button">男声 (4)</button>
+                <button class="tab active" data-gender="female" role="tab" type="button">女声</button>
+                <button class="tab" data-gender="male" role="tab" type="button">男声</button>
+                <button class="tab" data-gender="dialect" role="tab" type="button">方言</button>
+                <button class="tab" data-gender="foreign" role="tab" type="button">外语</button>
               </div>
             </div>
             <div class="voice-grid" id="voiceGrid"></div>
+            <button class="btn btn-ghost btn-xs" id="abCompareQuickBtn" type="button" style="align-self:flex-start;">⚖ A/B 声音与母带并排对比</button>
           </div>
 
           <div class="section-block">
@@ -463,6 +480,29 @@
               <button class="btn btn-ghost btn-sm btn-block" id="jingleUploadBtn" type="button">⬆ 上传片头 / 片尾音频（≤20MB）</button>
             </div>
           </div>
+
+          <!-- V3.4.0：双语自动切声与外语精听跟读模式 -->
+          <div class="section-block">
+            <div class="section-title">🌐 双语与外语精听</div>
+            <div class="check-row">
+              <label class="check" title="自动识别正文中的英文/日文整句，切换至外语原声播音员朗读">
+                <input type="checkbox" id="autoBilingualToggle" />
+                <span>自动识别英/日文整句切外语声线</span>
+              </label>
+            </div>
+            <div class="video-config-grid">
+              <label class="mini-field">外语每句朗读遍数
+                <select id="studyRepeatSelect">
+                  <option value="1" selected>1 遍（正常）</option>
+                  <option value="2">2 遍（精听）</option>
+                  <option value="3">3 遍（强化）</option>
+                </select>
+              </label>
+              <label class="mini-field">句后跟读留白(秒)
+                <input type="number" id="studyPauseInput" min="0" max="8" step="0.5" value="0" />
+              </label>
+            </div>
+          </div>
         </div>
 
         <!-- Tab 3: 导出与交付 -->
@@ -562,6 +602,22 @@
               </label>
             </div>
           </div>
+
+          <!-- V3.4.0：播客 / ID3 元数据 -->
+          <div class="section-block">
+            <div class="section-title">📡 播客 / ID3 音频元数据（可选）</div>
+            <div class="video-config-grid">
+              <label class="mini-field">主播 / 作者
+                <input type="text" id="metaArtistInput" placeholder="如：王老师" />
+              </label>
+              <label class="mini-field">专辑 / 节目名
+                <input type="text" id="metaAlbumInput" placeholder="如：每周科技早报" />
+              </label>
+            </div>
+            <label class="mini-field">单集简介
+              <input type="text" id="metaCommentInput" placeholder="写入 MP3 / M4A 标签与播客 Shownotes" />
+            </label>
+          </div>
         </div>
       </div>
 
@@ -606,8 +662,9 @@
       </div>
 
       <button class="btn btn-soft btn-sm hidden" id="openVideoStudioBtn" type="button">🎬 视频预览</button>
-      <button class="btn btn-soft btn-sm hidden" id="openSegmentStudioBtn" type="button" title="查看分段明细并独立试听">🧩 分段</button>
+      <button class="btn btn-soft btn-sm hidden" id="openSegmentStudioBtn" type="button" title="可视化波形时间轴与单段热重录">🧩 波形精修</button>
       <button class="btn btn-soft btn-sm" id="openWaveVideoBtn" type="button" title="把当前成品音频一键渲染为 16:9 / 9:16 / 1:1 声波图文视频">🌊 声波视频</button>
+      <button class="btn btn-soft btn-sm" id="openPublishKitBtn" type="button" title="生成章节 Shownotes 与一键导出播客单集发布包">📡 播客发布</button>
       <button class="btn btn-soft btn-sm hidden" id="subtitleEditToggle" type="button" title="打开宽屏字幕时间轴工作台">✎ 字幕工作台</button>
       <button class="btn btn-soft btn-sm hidden" id="openChapterStudioBtn" type="button" title="查看分章列表并下载">📑 分章列表</button>
 
@@ -1160,7 +1217,10 @@
     </button>
   </div>
   <div class="modal-body studio-body">
-    <p class="hint" style="margin-top:0;margin-bottom:10px;">修改文稿后再次生成时，未改动段落自动命中本地缓存秒级复用。</p>
+    <div class="waveform-box" id="waveformBox">
+      <canvas id="waveformCanvas" width="820" height="84" title="点击波形任意位置跳转播放"></canvas>
+      <div class="waveform-hint">点击波形任意位置可精准跳转播放 · 修改下方段落后点「⚡ 热重录」仅合成改动段</div>
+    </div>
     <div id="segmentStudioList" class="inspect-list"></div>
   </div>
 </div>
@@ -1206,7 +1266,107 @@
   </div>
 </div>
 
-<script src="/app.js?v=3.3.0"></script>
-<script src="/engines.js?v=3.3.0" defer></script>
+<!-- V3.4.0：播客发布套件（Shownotes + 单集 ZIP） -->
+<div class="modal-mask hidden" id="publishKitMask"></div>
+<div class="modal modal-wide hidden" id="publishKitModal" role="dialog" aria-modal="true" aria-label="播客发布套件">
+  <div class="modal-head">
+    <h2>📡 播客与有声书发布套件</h2>
+    <button class="icon-btn" id="closePublishKit" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <div class="field" style="margin-top:0;">
+      <div class="field-label">
+        <span>自动章节时间轴（Shownotes，适配小宇宙 / B站 / YouTube）</span>
+        <button class="btn btn-soft btn-xs" id="copyShownotesBtn" type="button">📋 一键复制</button>
+      </div>
+      <textarea id="shownotesTextarea" class="editor" style="min-height:170px;font-size:13px;" readonly></textarea>
+    </div>
+    <div id="publishPackageResult" class="update-result hidden"></div>
+  </div>
+  <div class="modal-foot">
+    <button class="btn btn-ghost" id="publishKitCancelBtn" type="button">关闭</button>
+    <button class="btn btn-primary" id="publishPackageBtn" type="button">📦 一键导出播客单集包 (.zip)</button>
+  </div>
+</div>
+
+<!-- V3.4.0：自动监控文件夹（Watch Folder） -->
+<div class="modal-mask hidden" id="watchFolderMask"></div>
+<div class="modal modal-wide hidden" id="watchFolderModal" role="dialog" aria-modal="true" aria-label="自动监听文件夹">
+  <div class="modal-head">
+    <h2>👁 自动监听文件夹（Watch Folder） <span class="muted" id="watchStatusText">已停止</span></h2>
+    <button class="icon-btn" id="closeWatchFolder" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <p class="hint" style="margin-top:0;margin-bottom:10px;">将 .docx / .md / .txt / .pdf / .pptx 放入监听目录，后台自动转换为音频与字幕并防重复处理。</p>
+    <div class="video-config-grid">
+      <label class="mini-field">监听输入目录（绝对路径）
+        <input type="text" id="watchInputDir" placeholder="如：D:\Articles\Inbox" />
+      </label>
+      <label class="mini-field">输出目录（留空则写入默认 outputs）
+        <input type="text" id="watchOutputDir" placeholder="可选，不可与输入目录重合" />
+      </label>
+    </div>
+    <div class="ai-settings-actions" style="margin-top:12px;">
+      <button class="btn btn-ghost btn-sm" id="watchSaveBtn" type="button">保存配置</button>
+      <button class="btn btn-primary btn-sm" id="watchStartBtn" type="button">▶ 启动监听</button>
+      <button class="btn btn-ghost btn-sm danger-text" id="watchStopBtn" type="button">⏹ 停止监听</button>
+    </div>
+    <div class="section-block" style="margin-top:12px;">
+      <div class="section-title">最近自动处理日志</div>
+      <div id="watchLogsList" class="inspect-list"><p class="muted">暂无日志</p></div>
+    </div>
+  </div>
+</div>
+
+<!-- V3.4.0：A/B 声音与母带对比实验室 -->
+<div class="modal-mask hidden" id="abCompareMask"></div>
+<div class="modal modal-wide hidden" id="abCompareModal" role="dialog" aria-modal="true" aria-label="A/B 声音与母带对比实验室">
+  <div class="modal-head">
+    <h2>⚖ A/B 声音与母带对比实验室</h2>
+    <button class="icon-btn" id="closeAbCompare" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <div class="field" style="margin-top:0;">
+      <div class="field-label"><span>对比试听短句（≤120 字）</span></div>
+      <input type="text" id="abCompareText" class="history-search" value="欢迎收听中文语音工坊，这是一段用于对比不同播音员与母带音色的试听样句。" />
+    </div>
+    <div class="video-config-grid" style="margin-top:10px;">
+      <label class="mini-field">方案 A 播音员
+        <select id="abVoiceA"></select>
+      </label>
+      <label class="mini-field">方案 A 母带
+        <select id="abMasterA">
+          <option value="raw">原声直出</option>
+          <option value="podcast_warm">播客暖声</option>
+          <option value="course_clear">课程清晰</option>
+        </select>
+      </label>
+      <label class="mini-field">方案 B 播音员
+        <select id="abVoiceB"></select>
+      </label>
+      <label class="mini-field">方案 B 母带
+        <select id="abMasterB">
+          <option value="podcast_warm" selected>播客暖声</option>
+          <option value="raw">原声直出</option>
+          <option value="course_clear">课程清晰</option>
+        </select>
+      </label>
+    </div>
+    <div id="abCompareResults" class="inspect-list" style="margin-top:12px;"></div>
+  </div>
+  <div class="modal-foot">
+    <button class="btn btn-ghost" id="abCompareCancelBtn" type="button">关闭</button>
+    <button class="btn btn-primary" id="abCompareRunBtn" type="button">▶ 开始并发对比试听</button>
+  </div>
+</div>
+
+<script src="/app.js?v=3.4.0"></script>
+<script src="/engines.js?v=3.4.0" defer></script>
 </body>
 </html>

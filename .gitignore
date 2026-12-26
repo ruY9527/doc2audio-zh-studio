@@ -67,6 +67,9 @@ data/videos/*
 data/segment_cache/
 data/sfx/
 data/jingles/
+data/manifests/
+data/watch_config.json
+data/watch_state.json
 data/history.json
 # V2.3：AI 服务商 API Key 仅存本机，绝不入库
 data/ai_settings.json

@@ -261,6 +261,13 @@ class SynthesizeRequest(BaseModel):
     intro_id: str = ""
     outro_id: str = ""
     intro_crossfade_ms: int = 400
+    # V3.4
+    metadata: Optional[Dict[str, Any]] = None
+    auto_bilingual: bool = False
+    en_voice: str = "en-US-JennyNeural"
+    ja_voice: str = "ja-JP-NanamiNeural"
+    study_repeat: int = 1
+    study_pause_sec: float = 0.0
 
 
 class BatchStartRequest(BaseModel):
@@ -286,6 +293,13 @@ class BatchStartRequest(BaseModel):
     intro_id: str = ""
     outro_id: str = ""
     intro_crossfade_ms: int = 400
+    # V3.4
+    metadata: Optional[Dict[str, Any]] = None
+    auto_bilingual: bool = False
+    en_voice: str = "en-US-JennyNeural"
+    ja_voice: str = "ja-JP-NanamiNeural"
+    study_repeat: int = 1
+    study_pause_sec: float = 0.0
 
 
 class PreviewSelectionRequest(BaseModel):
@@ -681,6 +695,7 @@ async def voices() -> Dict[str, Any]:
     active = engine_registry.active()
     return {
         "voices": config.VOICES,
+        "extra_voices": config.EXTRA_VOICES,
         "cloned_voices": voice_cloning_manager.list_dicts(),
         "active_engine": active.engine_id,
         "engine_capabilities": active.capabilities.to_dict(),
@@ -700,7 +715,7 @@ async def voices() -> Dict[str, Any]:
 @app.get("/api/voices/{voice_id}/preview")
 async def voice_preview(voice_id: str):
     voice_id = voice_id.strip()
-    if voice_id not in config.VOICE_MAP:
+    if voice_id not in config.VOICE_MAP and voice_id not in config.EXTRA_VOICE_MAP:
         raise HTTPException(status_code=404, detail="未找到该播音员。")
     try:
         path = await get_preview(voice_id)
@@ -1220,6 +1235,12 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
             intro_id=payload.intro_id,
             outro_id=payload.outro_id,
             intro_crossfade_ms=payload.intro_crossfade_ms,
+            metadata=payload.metadata,
+            auto_bilingual=payload.auto_bilingual,
+            en_voice=payload.en_voice,
+            ja_voice=payload.ja_voice,
+            study_repeat=payload.study_repeat,
+            study_pause_sec=payload.study_pause_sec,
         )
     )
     ext = config.export_extension(payload.export_format)
@@ -2429,6 +2450,299 @@ async def clip_url(payload: WebClipRequest) -> Dict[str, Any]:
         return await loop.run_in_executor(None, lambda: fetch_and_extract_url(payload.url))
     except WebClipperError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# V3.4.0：波形峰值 / 单段热重录 / 播客发布套件 / 自动监控文件夹 / A/B 声音对比
+# ---------------------------------------------------------------------------
+class ResynthesizeSegmentRequest(BaseModel):
+    segment_index: int = 0
+    old_text: str = ""
+    new_text: str = ""
+    voice_id: str = ""
+    rate: Optional[float] = None
+
+
+class ShownotesRequest(BaseModel):
+    title: str = "未命名单集"
+    artist: str = ""
+    description: str = ""
+    duration_label: str = ""
+    chapters: List[Dict[str, Any]] = Field(default_factory=list)
+    style: str = "markdown"
+
+
+class PublishPackageRequest(BaseModel):
+    audio_filename: str = ""
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    description: str = ""
+    chapters: List[Dict[str, Any]] = Field(default_factory=list)
+    duration_ms: int = 0
+    duration_label: str = ""
+    subtitles: Dict[str, str] = Field(default_factory=dict)
+    cover_data_url: str = ""
+
+
+class WatchConfigRequest(BaseModel):
+    input_dir: Optional[str] = None
+    output_dir: Optional[str] = None
+    voice_id: Optional[str] = None
+    rate: Optional[float] = None
+    export_format: Optional[str] = None
+    generate_subtitles: Optional[bool] = None
+    voice_mastering: Optional[str] = None
+    poll_seconds: Optional[int] = None
+
+
+class ABCompareCandidate(BaseModel):
+    label: str = ""
+    voice_id: str = config.DEFAULT_VOICE_ID
+    rate: float = 1.0
+    voice_mastering: str = "raw"
+
+
+class ABCompareRequest(BaseModel):
+    text: str = ""
+    candidates: List[ABCompareCandidate] = Field(default_factory=list)
+
+
+@app.get("/api/audio/{filename}/peaks")
+async def audio_peaks(filename: str, bars: int = 240) -> Dict[str, Any]:
+    from .waveform_peaks import extract_waveform_peaks
+
+    safe = Path(filename or "").name
+    path = config.OUTPUT_DIR / safe
+    if not safe or not path.exists():
+        raise HTTPException(status_code=404, detail="找不到对应的音频文件。")
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: extract_waveform_peaks(path, bars=bars))
+
+
+@app.get("/api/tasks/{task_id}/manifest")
+async def task_manifest(task_id: str) -> Dict[str, Any]:
+    from .waveform_peaks import load_manifest
+
+    data = load_manifest(task_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="未找到该任务的分段清单。")
+    return data
+
+
+@app.post("/api/tasks/{task_id}/resynthesize-segment")
+async def resynthesize_segment(task_id: str, payload: ResynthesizeSegmentRequest) -> Dict[str, Any]:
+    """V3.4.0：单段原地改字/换声/调速并借助分段缓存 2 秒热重拼成品。"""
+    from .waveform_peaks import load_manifest, save_manifest
+
+    manifest = load_manifest(task_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail="未找到该任务的分段清单，请先重新生成一次音频。")
+
+    full_text = str(manifest.get("text") or "")
+    old_t = (payload.old_text or "").strip()
+    new_t = (payload.new_text or "").strip()
+    if new_t:
+        wrapped = new_t
+        if payload.voice_id:
+            vname = config.voice_display_name(payload.voice_id)
+            wrapped = f"[声音:{vname}]{wrapped}[默认声音]"
+        if payload.rate and abs(float(payload.rate) - float(manifest.get("rate") or 1.0)) >= 0.02:
+            wrapped = f"[语速 {float(payload.rate):.2f}x]{wrapped}[恢复语速]"
+        if old_t and old_t in full_text:
+            full_text = full_text.replace(old_t, wrapped, 1)
+
+    work_dir = config.TMP_DIR / f"rerec_{uuid.uuid4().hex[:10]}"
+    record, _ = await task_manager.render_document(
+        text=full_text,
+        voice_id=str(manifest.get("voice_id") or config.DEFAULT_VOICE_ID),
+        work_dir=work_dir,
+        rate=float(manifest.get("rate") or 1.0),
+        auto_pause=bool(manifest.get("auto_pause", True)),
+        pause_profile=manifest.get("pause_profile"),
+        filename=str(manifest.get("filename") or ""),
+        source_name=str(manifest.get("source_name") or ""),
+        generate_subtitles=bool(manifest.get("generate_subtitles", True)),
+        parse_dialogue_prefix=bool(manifest.get("parse_dialogue_prefix", False)),
+        use_pronunciation_dict=bool(manifest.get("use_pronunciation_dict", False)),
+        export_format=str(manifest.get("export_format") or config.DEFAULT_EXPORT_FORMAT),
+        mp3_bitrate=str(manifest.get("mp3_bitrate") or "128k"),
+        loudnorm=bool(manifest.get("loudnorm", False)),
+        bgm=manifest.get("bgm"),
+        voice_mastering=str(manifest.get("voice_mastering") or "raw"),
+        intro_id=str(manifest.get("intro_id") or ""),
+        outro_id=str(manifest.get("outro_id") or ""),
+        intro_crossfade_ms=int(manifest.get("intro_crossfade_ms") or 400),
+        metadata=manifest.get("metadata"),
+    )
+    record["task_id"] = task_id
+    manifest["text"] = full_text
+    manifest["segments"] = record.get("segments_preview") or []
+    manifest["audio_filename"] = record.get("audio_filename", "")
+    manifest["subtitles"] = record.get("subtitles") or {}
+    save_manifest(task_id, manifest)
+    return {"result": record, "updated_text": full_text}
+
+
+@app.post("/api/publish/shownotes")
+async def publish_shownotes(payload: ShownotesRequest) -> Dict[str, Any]:
+    from .publisher import generate_shownotes
+
+    text = generate_shownotes(
+        title=payload.title,
+        chapters=payload.chapters,
+        duration_label=payload.duration_label,
+        artist=payload.artist,
+        description=payload.description,
+        style=payload.style or "markdown",
+    )
+    return {"shownotes": text, "style": payload.style or "markdown"}
+
+
+@app.post("/api/publish/package")
+async def publish_package(payload: PublishPackageRequest) -> Dict[str, Any]:
+    from .publisher import build_podcast_package
+
+    safe_audio = Path(payload.audio_filename or "").name
+    audio_path = config.OUTPUT_DIR / safe_audio
+    if not safe_audio or not audio_path.exists():
+        raise HTTPException(status_code=404, detail="找不到对应的成品音频文件。")
+
+    cover_path = _decode_cover_data_url(payload.cover_data_url)
+    sub_paths = [
+        config.SUBTITLE_DIR / Path(fname).name
+        for fname in (payload.subtitles or {}).values()
+        if fname
+    ]
+    safe_title = sanitize_filename(payload.title or audio_path.stem) or "podcast_episode"
+    zip_name = f"{safe_title}_podcast_kit_{int(time.time()) % 100000}.zip"
+    dest_zip = config.ARCHIVE_DIR / zip_name
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(
+        None,
+        lambda: build_podcast_package(
+            audio_path=audio_path,
+            dest_zip=dest_zip,
+            title=payload.title or audio_path.stem,
+            artist=payload.artist or "",
+            album=payload.album or "",
+            description=payload.description or "",
+            chapters=payload.chapters,
+            duration_ms=payload.duration_ms,
+            duration_label=payload.duration_label,
+            subtitle_paths=sub_paths,
+            cover_path=cover_path,
+        ),
+    )
+    return {
+        "zip_filename": zip_name,
+        "zip_url": f"/api/archives/{zip_name}",
+        "download_url": f"/api/archives/{zip_name}?download=1",
+    }
+
+
+@app.get("/api/watch/config")
+async def watch_get_config() -> Dict[str, Any]:
+    from .watch_folder import watch_folder_service
+
+    return watch_folder_service.get_config()
+
+
+@app.post("/api/watch/config")
+async def watch_save_config(payload: WatchConfigRequest) -> Dict[str, Any]:
+    from .watch_folder import watch_folder_service
+
+    try:
+        return watch_folder_service.save_config(payload.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/watch/start")
+async def watch_start() -> Dict[str, Any]:
+    from .watch_folder import watch_folder_service
+
+    try:
+        return watch_folder_service.start()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/watch/stop")
+async def watch_stop() -> Dict[str, Any]:
+    from .watch_folder import watch_folder_service
+
+    return watch_folder_service.stop()
+
+
+@app.get("/api/watch/logs")
+async def watch_logs() -> Dict[str, Any]:
+    from .watch_folder import watch_folder_service
+
+    return {"logs": watch_folder_service.logs()}
+
+
+@app.post("/api/ab-compare")
+async def ab_compare(payload: ABCompareRequest) -> Dict[str, Any]:
+    """V3.4.0：一句短文本并发合成 2~4 个播音员/母带方案并排试听对比。"""
+    from . import audio_merger as _am
+    from .engines import is_valid_voice
+
+    text = (payload.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="请输入用于对比试听的短句。")
+    if len(text) > 120:
+        raise HTTPException(status_code=400, detail="对比试听文本请控制在 120 字以内。")
+    cands = (payload.candidates or [])[:4]
+    if len(cands) < 1:
+        raise HTTPException(status_code=400, detail="请至少选择 1 个对比方案。")
+
+    work_dir = config.TMP_DIR / f"ab_{uuid.uuid4().hex[:10]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out_items: List[Dict[str, Any]] = []
+    loop = asyncio.get_running_loop()
+
+    for idx, c in enumerate(cands):
+        vid = (c.voice_id or config.DEFAULT_VOICE_ID).strip()
+        if not is_valid_voice(vid):
+            vid = config.DEFAULT_VOICE_ID
+        job = tts_engine.SegmentJob(idx=idx, text=text, voice_id=vid, rate=float(c.rate or 1.0))
+        res_map = await tts_engine.synthesize_segments(
+            [job], vid, work_dir, rate=float(c.rate or 1.0), collect_timing=False, use_cache=False
+        )
+        raw_path = res_map[idx].path
+        final_name = f"ab_{uuid.uuid4().hex[:8]}.mp3"
+        final_path = config.PREVIEW_DIR / final_name
+        if c.voice_mastering and c.voice_mastering != "raw":
+            audio = await loop.run_in_executor(None, lambda p=raw_path: _am.load_audio(p))
+            mastered = await loop.run_in_executor(None, lambda a=audio, m=c.voice_mastering: _am.apply_voice_mastering(a, m))
+            await loop.run_in_executor(None, lambda a=mastered, d=final_path: _am.export_mp3(a, d))
+        else:
+            import shutil
+
+            shutil.copy2(raw_path, final_path)
+        out_items.append(
+            {
+                "index": idx,
+                "label": c.label or f"{config.voice_display_name(vid)} · {c.voice_mastering}",
+                "voice_id": vid,
+                "rate": float(c.rate or 1.0),
+                "voice_mastering": c.voice_mastering or "raw",
+                "audio_url": f"/api/ab-preview/{final_name}",
+            }
+        )
+    return {"items": out_items}
+
+
+@app.get("/api/ab-preview/{filename}")
+async def ab_preview_file(request: Request, filename: str):
+    safe = Path(filename or "").name
+    if not safe.startswith("ab_") or not safe.endswith(".mp3"):
+        raise HTTPException(status_code=404, detail="试听文件不存在。")
+    path = config.PREVIEW_DIR / safe
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="试听文件已过期或不存在。")
+    return _stream_file(request, path, download=False, download_name=safe)
 
 
 # ---------------------------------------------------------------------------

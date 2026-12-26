@@ -16,9 +16,9 @@ class TestV32UiLayoutRedesign:
     def test_v32_html_hooks_present(self):
         html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
         for hook in (
-            'href="/styles.css?v=3.3.0"',
-            'src="/app.js?v=3.3.0"',
-            'src="/engines.js?v=3.3.0"',
+            'href="/styles.css?v=3.4.0"',
+            'src="/app.js?v=3.4.0"',
+            'src="/engines.js?v=3.4.0"',
             'id="themeToggleBtn"',
             'id="topMoreBtn"',
             'id="topMoreMenu"',
@@ -71,10 +71,10 @@ class TestV32UiLayoutRedesign:
             assert fn in js, f"frontend/app.js 缺少 {fn}"
 
     def test_v32_version_and_static_serving(self):
-        assert config.VERSION == "3.3.0"
-        assert app.version == "3.3.0"
+        assert config.VERSION == "3.4.0"
+        assert app.version == "3.4.0"
         res_html = client.get("/")
         assert res_html.status_code == 200
-        assert 'v=3.3.0' in res_html.text
+        assert 'v=3.4.0' in res_html.text
         assert client.get("/styles.css").status_code == 200
         assert client.get("/app.js").status_code == 200

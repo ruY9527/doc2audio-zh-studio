@@ -62,7 +62,7 @@ def is_valid_voice(voice_id: str) -> bool:
     vid = str(voice_id or "").strip()
     if not vid:
         return False
-    if vid in config.VOICE_MAP:
+    if vid in config.VOICE_MAP or vid in config.EXTRA_VOICE_MAP:
         return True
     settings = load_engine_settings()
     active_id = settings["active_engine"]
