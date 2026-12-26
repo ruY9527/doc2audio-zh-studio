@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 APP_VERSION = VERSION
 
 
@@ -247,6 +247,7 @@ AI_REWRITE_MODES: Dict[str, str] = {
     "dual_podcast": "文档转双人播客",
     "summary_audio": "长文精华速听版",
     "rhythm_only": "无损自动标节奏",
+    "audio_drama": "AI 导演广播剧剧本",
 }
 AI_PROVIDER_PRESETS: Dict[str, Dict[str, str]] = {
     "deepseek": {

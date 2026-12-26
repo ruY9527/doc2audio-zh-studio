@@ -2746,6 +2746,241 @@ async def ab_preview_file(request: Request, filename: str):
 
 
 # ---------------------------------------------------------------------------
+# V3.5.0：可插拔 ASR 录音转稿 / 一键流水线 / 连载项目空间与整季 RSS / 音频质检
+# ---------------------------------------------------------------------------
+class AsrConfigRequest(BaseModel):
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+    language: Optional[str] = None
+    remove_fillers: Optional[bool] = None
+
+
+class WorkflowCreateRequest(BaseModel):
+    name: str
+    desc: str = ""
+    steps: Dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowRunRequest(BaseModel):
+    text: str = ""
+    filename: str = ""
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str
+    author: str = ""
+    description: str = ""
+    base_url: str = "https://example.com/podcast/"
+    default_voice_id: str = config.DEFAULT_VOICE_ID
+    default_mastering: str = "podcast_warm"
+
+
+@app.get("/api/asr/config")
+async def asr_get_config() -> Dict[str, Any]:
+    from .asr_engine import load_asr_config
+
+    return load_asr_config(mask_key=True)
+
+
+@app.post("/api/asr/config")
+async def asr_save_config(payload: AsrConfigRequest) -> Dict[str, Any]:
+    from .asr_engine import save_asr_config
+
+    return save_asr_config(payload.model_dump(exclude_none=True))
+
+
+@app.post("/api/asr/transcribe")
+async def asr_transcribe(file: UploadFile = File(...)) -> Dict[str, Any]:
+    from .asr_engine import transcribe_bytes
+
+    data = await file.read()
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(None, lambda: transcribe_bytes(data, file.filename or "audio.wav"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/workflows")
+async def workflows_list() -> Dict[str, Any]:
+    from .workflows import list_workflows
+
+    return {"items": list_workflows()}
+
+
+@app.post("/api/workflows")
+async def workflows_create(payload: WorkflowCreateRequest) -> Dict[str, Any]:
+    from .workflows import create_workflow
+
+    try:
+        item = create_workflow(payload.name, payload.desc, payload.steps)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"item": item}
+
+
+@app.delete("/api/workflows/{wf_id}")
+async def workflows_delete(wf_id: str) -> Dict[str, Any]:
+    from .workflows import delete_workflow
+
+    if not delete_workflow(wf_id):
+        raise HTTPException(status_code=404, detail="自定义流水线不存在或内置模板不可删除。")
+    return {"deleted": True, "id": wf_id}
+
+
+@app.post("/api/workflows/{wf_id}/run")
+async def workflows_run(wf_id: str, payload: WorkflowRunRequest) -> Dict[str, Any]:
+    from .workflows import get_workflow, send_webhook_notification
+
+    wf = get_workflow(wf_id)
+    if wf is None:
+        raise HTTPException(status_code=404, detail="未找到指定流水线。")
+    steps = wf.get("steps") or {}
+    body = (payload.text or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="请先输入正文再运行流水线。")
+    if steps.get("clean_text", True):
+        body = clean_text(body)
+
+    voice_id = str(steps.get("voice_id") or config.DEFAULT_VOICE_ID)
+    rate = float(steps.get("rate") or 1.0)
+    preset = str(steps.get("preset") or "standard")
+    profile = config.PAUSE_PRESETS.get(preset) or config.DEFAULT_PAUSE_PROFILE
+    state = task_manager.create()
+
+    async def _run_and_notify() -> None:
+        await task_manager.run(
+            state,
+            text=body,
+            voice_id=voice_id,
+            rate=rate,
+            auto_pause=True,
+            pause_profile=profile,
+            filename=payload.filename or default_filename(body),
+            generate_subtitles=bool(steps.get("generate_subtitles", True)),
+            export_format=str(steps.get("export_format") or "mp3_192"),
+            voice_mastering=str(steps.get("voice_mastering") or "raw"),
+            auto_bilingual=bool(steps.get("auto_bilingual", False)),
+            study_repeat=int(steps.get("study_repeat") or 1),
+            study_pause_sec=float(steps.get("study_pause_sec") or 0.0),
+        )
+        wh = str(steps.get("webhook_url") or "").strip()
+        if wh and state.status == "done" and state.result:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                None,
+                lambda: send_webhook_notification(
+                    wh,
+                    {
+                        "event": "workflow.completed",
+                        "workflow": wf.get("name"),
+                        "filename": state.result.get("audio_filename"),
+                        "duration_label": state.result.get("duration_label"),
+                        "char_count": state.result.get("char_count"),
+                    },
+                ),
+            )
+
+    asyncio.create_task(_run_and_notify())
+    return {"task_id": state.task_id, "workflow": wf["name"], "status": state.status}
+
+
+@app.get("/api/projects")
+async def projects_list() -> Dict[str, Any]:
+    from .projects import list_projects
+
+    return {"items": list_projects()}
+
+
+@app.post("/api/projects")
+async def projects_create(payload: ProjectCreateRequest) -> Dict[str, Any]:
+    from .projects import create_project
+
+    try:
+        item = create_project(
+            name=payload.name,
+            author=payload.author,
+            description=payload.description,
+            base_url=payload.base_url,
+            default_voice_id=payload.default_voice_id,
+            default_mastering=payload.default_mastering,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"item": item}
+
+
+@app.delete("/api/projects/{project_id}")
+async def projects_delete(project_id: str) -> Dict[str, Any]:
+    from .projects import delete_project
+
+    if not delete_project(project_id):
+        raise HTTPException(status_code=404, detail="项目不存在。")
+    return {"deleted": True, "id": project_id}
+
+
+@app.post("/api/projects/{project_id}/attach/{record_id}")
+async def projects_attach(project_id: str, record_id: str) -> Dict[str, Any]:
+    from .projects import attach_episode
+
+    proj = attach_episode(project_id, record_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="项目不存在。")
+    return {"item": proj}
+
+
+@app.get("/api/projects/{project_id}/rss")
+async def projects_rss(project_id: str):
+    from fastapi.responses import Response
+    from .projects import build_project_rss_feed, get_project
+
+    proj = get_project(project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="项目不存在。")
+    ep_ids = set(proj.get("episode_ids") or [])
+    all_hist = load_history()
+    episodes = [h for h in all_hist if h.get("id") in ep_ids]
+    xml_text = build_project_rss_feed(proj, episodes)
+    return Response(
+        content=xml_text.encode("utf-8"),
+        media_type="application/rss+xml; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{project_id}_feed.xml"'},
+    )
+
+
+@app.post("/api/audio/{filename}/qc")
+async def audio_qc_check(filename: str) -> Dict[str, Any]:
+    from .audio_qc import analyze_audio_qc
+
+    safe = Path(filename or "").name
+    path = config.OUTPUT_DIR / safe
+    if not safe or not path.exists():
+        raise HTTPException(status_code=404, detail="找不到对应的音频文件。")
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: analyze_audio_qc(path))
+
+
+@app.post("/api/audio/{filename}/qc-fix")
+async def audio_qc_fix(filename: str) -> Dict[str, Any]:
+    from .audio_qc import fix_audio_loudness
+
+    safe = Path(filename or "").name
+    path = config.OUTPUT_DIR / safe
+    if not safe or not path.exists():
+        raise HTTPException(status_code=404, detail="找不到对应的音频文件。")
+    loop = asyncio.get_running_loop()
+    try:
+        report = await loop.run_in_executor(None, lambda: fix_audio_loudness(path))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"fixed": True, "filename": safe, "qc": report}
+
+
+# ---------------------------------------------------------------------------
 # 异常处理
 # ---------------------------------------------------------------------------
 @app.exception_handler(DocParseError)

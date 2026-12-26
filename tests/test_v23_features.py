@@ -590,14 +590,14 @@ class TestM4BAudiobook:
 # ============================================================
 class TestV23ReleaseWiring:
     def test_version_and_assets_synced(self):
-        assert config.VERSION == "3.4.0"
-        assert config.APP_VERSION == "3.4.0"
+        assert config.VERSION == "3.5.0"
+        assert config.APP_VERSION == "3.5.0"
         assert (ROOT / "data" / "videos" / ".gitkeep").exists()
         assert "m4b" in config.EXPORT_FORMATS
         assert config.VIDEO_DIR.name == "videos"
 
         ci = (ROOT / "scripts" / "ci_check.py").read_text(encoding="utf-8")
-        assert "3.4.0" in ci
+        assert "3.5.0" in ci
         assert "V2.3 仓库卫生" in ci
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         assert "videos" in workflow
@@ -615,7 +615,7 @@ class TestV23ReleaseWiring:
 
     def test_health_exposes_v23_features(self):
         body = client.get("/api/health").json()
-        assert body["version"] == "3.4.0"
+        assert body["version"] == "3.5.0"
         for name in ("ai_rewrite", "pptx_video", "m4b_audiobook"):
             assert body["features"][name] is True
         assert "m4b" in body["features"]["export_formats"]

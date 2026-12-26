@@ -147,8 +147,8 @@ class TestV34FrontendAndVersionSync:
         html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
         js = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
         for hook in (
-            'href="/styles.css?v=3.4.0"',
-            'src="/app.js?v=3.4.0"',
+            'href="/styles.css?v=3.5.0"',
+            'src="/app.js?v=3.5.0"',
             'id="outlineToggleBtn"',
             'id="outlineSidebar"',
             'id="waveformCanvas"',
@@ -165,5 +165,5 @@ class TestV34FrontendAndVersionSync:
         ):
             assert hook in html, f"frontend/index.html 缺少 v3.4.0 钩子 {hook}"
         assert "function initV34(" in js
-        assert config.VERSION == "3.4.0"
-        assert app.version == "3.4.0"
+        assert config.VERSION == "3.5.0"
+        assert app.version == "3.5.0"

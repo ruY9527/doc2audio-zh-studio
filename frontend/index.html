@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>中文语音工坊 · Doc2Audio</title>
-<link rel="stylesheet" href="/styles.css?v=3.4.0" />
+<link rel="stylesheet" href="/styles.css?v=3.5.0" />
 </head>
 <body>
 <header class="topbar">
@@ -15,7 +15,7 @@
       </svg>
     </div>
     <div class="brand-text">
-      <h1>中文语音工坊<span class="brand-sep">·</span><span class="brand-en">Doc2Audio</span><span class="version-badge" id="versionBadge">v3.4</span></h1>
+      <h1>中文语音工坊<span class="brand-sep">·</span><span class="brand-en">Doc2Audio</span><span class="version-badge" id="versionBadge">v3.5</span></h1>
       <p>文档与文本转流畅中文音频</p>
     </div>
   </div>
@@ -57,6 +57,12 @@
         <button class="menu-item" id="watchFolderBtn" type="button" role="menuitem">
           <span>👁 自动监听文件夹</span>
         </button>
+        <button class="menu-item" id="workflowsBtn" type="button" role="menuitem">
+          <span>⚡ 一键工作流流水线</span>
+        </button>
+        <button class="menu-item" id="projectsBtn" type="button" role="menuitem">
+          <span>📁 连载项目空间 & RSS</span>
+        </button>
         <button class="menu-item" id="shortcutsBtn" type="button" role="menuitem">
           <span>⌨ 快捷键速查</span><kbd>?</kbd>
         </button>
@@ -93,6 +99,7 @@
             <input type="file" id="projectFileInput" accept=".d2a,.json,application/json" hidden />
           </div>
           <button class="btn btn-ghost btn-sm" id="clipUrlBtn" type="button" title="输入网页链接，智能抽取正文并清洗导入">🌐 粘贴链接</button>
+          <button class="btn btn-ghost btn-sm" id="asrImportBtn" type="button" title="上传录音或视频，自动转写文字回流编辑区重配">🎙 录音转稿</button>
         </div>
 
         <div class="file-chip hidden" id="fileChip">
@@ -190,6 +197,10 @@
         <span class="spacer"></span>
 
         <div class="tool-cluster">
+          <div class="segmented segmented-sm" id="editorViewSwitch" role="tablist" aria-label="编辑视图切换">
+            <button type="button" data-eview="text" class="active">📝 文本</button>
+            <button type="button" data-eview="script">🎬 分镜</button>
+          </div>
           <button class="btn btn-ghost btn-sm" id="outlineToggleBtn" type="button" title="展开/收起文档大纲导航">📑 大纲</button>
           <button class="btn btn-ghost btn-sm" id="pronInspectBtn" type="button" title="一键扫描多音字、英文缩写与数字单位风险，生成前提前纠偏">
             🔍 体检
@@ -268,6 +279,16 @@
         <div class="editor-backdrop" id="editorBackdrop" aria-hidden="true"></div>
         <textarea id="textArea" class="editor" spellcheck="false"
           placeholder="在此输入或粘贴中文内容，或直接将 Word / PPT / PDF / TXT 文件拖入此处……&#10;&#10;• 自然段整段连贯合成，绝不按逗号切碎&#10;• 划选任意句子即可浮现快捷条：试听、加强调、设连读、换角色&#10;• 按 Ctrl + Enter 一键开始生成音频"></textarea>
+      </div>
+      <div class="script-studio-view hidden" id="scriptStudioView" aria-label="可视化剧本分镜编辑器">
+        <div class="script-studio-bar">
+          <span class="hint-inline">可视化多角色剧本卡片（实时双向同步纯文本，支持调序与添加台词/音效）</span>
+          <div class="tool-cluster">
+            <button class="btn btn-soft btn-xs" id="scriptAddLineBtn" type="button">+ 新增台词</button>
+            <button class="btn btn-ghost btn-xs" id="scriptAddSfxBtn" type="button">+ 插入音效</button>
+          </div>
+        </div>
+        <div class="script-cards-list" id="scriptCardsList"></div>
       </div>
       </div>
 
@@ -665,6 +686,7 @@
       <button class="btn btn-soft btn-sm hidden" id="openSegmentStudioBtn" type="button" title="可视化波形时间轴与单段热重录">🧩 波形精修</button>
       <button class="btn btn-soft btn-sm" id="openWaveVideoBtn" type="button" title="把当前成品音频一键渲染为 16:9 / 9:16 / 1:1 声波图文视频">🌊 声波视频</button>
       <button class="btn btn-soft btn-sm" id="openPublishKitBtn" type="button" title="生成章节 Shownotes 与一键导出播客单集发布包">📡 播客发布</button>
+      <button class="btn btn-soft btn-sm" id="openAudioQcBtn" type="button" title="检测响度 LUFS、真峰值 dBTP 与异常静音，支持一键广播级修复">✅ 质检</button>
       <button class="btn btn-soft btn-sm hidden" id="subtitleEditToggle" type="button" title="打开宽屏字幕时间轴工作台">✎ 字幕工作台</button>
       <button class="btn btn-soft btn-sm hidden" id="openChapterStudioBtn" type="button" title="查看分章列表并下载">📑 分章列表</button>
 
@@ -1063,6 +1085,9 @@
       <button class="ai-mode-card" data-ai-mode="rhythm_only" type="button">
         <b>🎯 无损标节奏</b><span>原文一字不改，只插入停顿与语气标签</span>
       </button>
+      <button class="ai-mode-card" data-ai-mode="audio_drama" type="button">
+        <b>🎬 广播剧导演</b><span>改编为多角色情景剧本，自动配语气与音效</span>
+      </button>
     </div>
 
     <div class="ai-mode-options hidden" id="aiPodcastOptions">
@@ -1366,7 +1391,94 @@
   </div>
 </div>
 
-<script src="/app.js?v=3.4.0"></script>
-<script src="/engines.js?v=3.4.0" defer></script>
+<!-- V3.5.0：ASR 录音转稿与声音重制 -->
+<div class="modal-mask hidden" id="asrMask"></div>
+<div class="modal modal-wide hidden" id="asrModal" role="dialog" aria-modal="true" aria-label="录音转文字与声音重制">
+  <div class="modal-head">
+    <h2>🎙 录音 / 视频转文字（声音重制闭环）</h2>
+    <button class="icon-btn" id="closeAsr" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <div class="video-config-grid">
+      <label class="mini-field">ASR 转写接口地址（OpenAI Whisper / 硅基流动 / 本地 HTTP）
+        <input type="text" id="asrBaseUrlInput" placeholder="https://api.siliconflow.cn/v1/audio/transcriptions" />
+      </label>
+      <label class="mini-field">模型名称
+        <input type="text" id="asrModelInput" placeholder="FunAudioLLM/SenseVoiceSmall" />
+      </label>
+      <label class="mini-field">API Key（本地离线服务可留空）
+        <input type="password" id="asrApiKeyInput" placeholder="留空或掩码表示不修改" autocomplete="off" />
+      </label>
+      <label class="mini-field">选择音视频文件（≤100MB）
+        <input type="file" id="asrFileInput" accept=".mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm" />
+      </label>
+    </div>
+    <div class="check-row" style="margin-top:10px;">
+      <label class="check"><input type="checkbox" id="asrRemoveFillersToggle" checked /><span>转写后自动清洗“嗯、啊、那个”等口癖并智能分段</span></label>
+    </div>
+    <div class="ai-settings-actions" style="margin-top:10px;">
+      <button class="btn btn-ghost btn-sm" id="asrSaveBtn" type="button">保存接口配置</button>
+      <button class="btn btn-primary btn-sm" id="asrStartBtn" type="button">🚀 开始转写并载入编辑区</button>
+    </div>
+  </div>
+</div>
+
+<!-- V3.5.0：一键工作流流水线 -->
+<div class="modal-mask hidden" id="workflowsMask"></div>
+<div class="modal modal-wide hidden" id="workflowsModal" role="dialog" aria-modal="true" aria-label="一键工作流流水线">
+  <div class="modal-head">
+    <h2>⚡ 一键工作流流水线（Pipeline Presets）</h2>
+    <button class="icon-btn" id="closeWorkflows" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <p class="hint" style="margin-top:0;margin-bottom:10px;">将清洗、配音、母带与交付参数打包为一键流水线，支持飞书/钉钉/企微 Webhook 回调。</p>
+    <div id="workflowsList" class="inspect-list"></div>
+  </div>
+</div>
+
+<!-- V3.5.0：连载项目空间与整季 RSS -->
+<div class="modal-mask hidden" id="projectsMask"></div>
+<div class="modal modal-wide hidden" id="projectsModal" role="dialog" aria-modal="true" aria-label="连载项目空间与整季 RSS">
+  <div class="modal-head">
+    <h2>📁 连载项目空间 & 整季播客 RSS</h2>
+    <button class="icon-btn" id="closeProjects" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body studio-body">
+    <div class="pron-add-row" style="margin-bottom:12px;">
+      <input type="text" id="projNameInput" placeholder="新专辑 / 节目名称（如：AI 科普第一季）" />
+      <input type="text" id="projAuthorInput" placeholder="主播 / 作者" />
+      <input type="text" id="projBaseUrlInput" placeholder="静态托管基址（可选）" value="https://example.com/podcast/" />
+      <button class="btn btn-primary btn-sm" id="projCreateBtn" type="button">新建项目</button>
+    </div>
+    <div id="projectsList" class="inspect-list"></div>
+  </div>
+</div>
+
+<!-- V3.5.0：广播级音频质检中心 -->
+<div class="modal-mask hidden" id="audioQcMask"></div>
+<div class="modal hidden" id="audioQcModal" role="dialog" aria-modal="true" aria-label="广播级音频质检中心">
+  <div class="modal-head">
+    <h2>✅ 广播级音频质检报告（Audio QC）</h2>
+    <button class="icon-btn" id="closeAudioQc" type="button" aria-label="关闭">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="modal-body">
+    <div id="audioQcReport" class="inspect-list"><p class="muted">正在测量 LUFS 响度、真峰值与异常静音…</p></div>
+  </div>
+  <div class="modal-foot">
+    <button class="btn btn-ghost" id="audioQcCancelBtn" type="button">关闭</button>
+    <button class="btn btn-primary" id="audioQcFixBtn" type="button">🔧 一键修复响度至 -16 LUFS</button>
+  </div>
+</div>
+
+<script src="/app.js?v=3.5.0"></script>
+<script src="/engines.js?v=3.5.0" defer></script>
 </body>
 </html>

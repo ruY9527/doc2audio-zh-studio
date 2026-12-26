@@ -2916,7 +2916,7 @@
   function buildProject() {
     return {
       schema_version: '2.1',
-      app_version: '3.4.0',
+      app_version: '3.5.0',
       saved_at: new Date().toISOString(),
       filename: ($('#filenameInput').value || '').trim(),
       text: textArea.value,
@@ -3500,6 +3500,7 @@
     initV32();
     initV33();
     initV34();
+    initV35();
   }
 
   /* ============================================================
@@ -4064,7 +4065,7 @@
       applyDesktopInfo(info);
     } catch (err) {
       // 老版本后端或纯静态托管：静默降级为网页模式
-      $('#versionBadge').textContent = 'v3.4';
+      $('#versionBadge').textContent = 'v3.5';
     }
     document.documentElement.classList.toggle('is-desktop-shell', Desktop.shell);
   }
@@ -4072,11 +4073,11 @@
   function applyDesktopInfo(info) {
     const isDesktop = !!info.frozen || Desktop.shell;
     const badge = $('#versionBadge');
-    badge.textContent = isDesktop ? `v${info.app_version || '3.4'} 桌面版` : `v${info.app_version || '3.4'}`;
+    badge.textContent = isDesktop ? `v${info.app_version || '3.5'} 桌面版` : `v${info.app_version || '3.5'}`;
     badge.title = info.platform_label ? `${info.platform_label} 桌面版` : '网页版';
 
     const platformLabel = info.platform_label || info.platform || '未知平台';
-    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.4.0'}`;
+    $('#aboutVersion').textContent = `v${info.app_version || info.version || '3.5.0'}`;
     $('#aboutRunMode').textContent = info.is_docker
       ? `${info.run_mode_label || 'Docker 容器部署'} · ${platformLabel}`
       : `${info.run_mode_label || info.run_mode || ''} · ${platformLabel}`;
@@ -5270,6 +5271,383 @@
       } finally {
         btn.disabled = false;
         btn.textContent = '▶ 开始并发对比试听';
+      }
+    });
+  }
+
+  /* ============================================================
+     V3.5.0：剧本分镜双向编辑器 / ASR 录音转稿 / 一键流水线 / 连载项目空间 / 音频质检
+     ============================================================ */
+  let scriptBlocksV35 = [];
+
+  function parseTextToScriptBlocksV35(rawText) {
+    const lines = (rawText || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) {
+      return [{ voice: '默认声音', text: '' }];
+    }
+    let currentVoice = '默认声音';
+    const voiceRe = /^[\[［【]\s*(?:声音|音色|角色|voice|speaker)\s*[：:=]?\s*([^\[\]［］【】]{1,24}?)\s*[\]］】]\s*/i;
+    return lines.map((line) => {
+      const m = voiceRe.exec(line);
+      if (m) {
+        currentVoice = (m[1] || '默认声音').trim();
+        return { voice: currentVoice, text: line.slice(m[0].length) };
+      }
+      return { voice: currentVoice, text: line };
+    });
+  }
+
+  function serializeScriptBlocksV35(blocks) {
+    let lastVoice = '默认声音';
+    return (blocks || [])
+      .map((b) => {
+        const body = (b.text || '').trim();
+        if (!body) return '';
+        const v = (b.voice || '默认声音').trim();
+        if (v !== lastVoice) {
+          lastVoice = v;
+          return v === '默认声音' ? `[默认声音] ${body}` : `[声音:${v}] ${body}`;
+        }
+        return body;
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  function syncScriptBlocksToTextAreaV35() {
+    textArea.value = serializeScriptBlocksV35(scriptBlocksV35);
+    textArea.dispatchEvent(new Event('input', { bubbles: true }));
+    updateStats();
+  }
+
+  function renderScriptCardsV35() {
+    const list = $('#scriptCardsList');
+    if (!list) return;
+    const voiceOpts = [
+      '默认声音',
+      ...(state.voices || []).map((v) => v.name),
+      ...(state.clonedVoices || []).map((v) => v.name),
+    ];
+    list.innerHTML = scriptBlocksV35.map((b, idx) => `
+      <div class="script-card" data-sidx="${idx}">
+        <div class="script-card-head">
+          <span class="inspect-tag">#${idx + 1}</span>
+          <select class="script-voice-sel">
+            ${voiceOpts.map((vn) => `<option value="${escapeHtml(vn)}"${vn === b.voice ? ' selected' : ''}>${escapeHtml(vn)}</option>`).join('')}
+          </select>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost btn-xs" data-sop="up" title="上移">↑</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-sop="down" title="下移">↓</button>
+          <button type="button" class="btn btn-ghost btn-xs danger-text" data-sop="del" title="删除">✕</button>
+        </div>
+        <textarea class="script-line-ta" placeholder="输入台词或 [音效:叮咚]…">${escapeHtml(b.text || '')}</textarea>
+      </div>
+    `).join('');
+
+    list.querySelectorAll('.script-card').forEach((card) => {
+      const idx = Number(card.dataset.sidx);
+      card.querySelector('.script-voice-sel')?.addEventListener('change', (ev) => {
+        scriptBlocksV35[idx].voice = ev.target.value;
+        syncScriptBlocksToTextAreaV35();
+      });
+      card.querySelector('.script-line-ta')?.addEventListener('input', (ev) => {
+        scriptBlocksV35[idx].text = ev.target.value;
+        syncScriptBlocksToTextAreaV35();
+      });
+      card.querySelectorAll('button[data-sop]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const op = btn.dataset.sop;
+          if (op === 'up' && idx > 0) {
+            [scriptBlocksV35[idx - 1], scriptBlocksV35[idx]] = [scriptBlocksV35[idx], scriptBlocksV35[idx - 1]];
+          } else if (op === 'down' && idx < scriptBlocksV35.length - 1) {
+            [scriptBlocksV35[idx + 1], scriptBlocksV35[idx]] = [scriptBlocksV35[idx], scriptBlocksV35[idx + 1]];
+          } else if (op === 'del') {
+            scriptBlocksV35.splice(idx, 1);
+            if (!scriptBlocksV35.length) scriptBlocksV35.push({ voice: '默认声音', text: '' });
+          }
+          syncScriptBlocksToTextAreaV35();
+          renderScriptCardsV35();
+        });
+      });
+    });
+  }
+
+  async function loadWorkflowsV35() {
+    const list = $('#workflowsList');
+    if (!list) return;
+    try {
+      const data = await api('/api/workflows');
+      const items = data.items || [];
+      list.innerHTML = items.map((w) => `
+        <div class="inspect-card">
+          <div class="inspect-main">
+            <div class="inspect-head">
+              <span class="inspect-term">${escapeHtml(w.name)}</span>
+              <span class="inspect-tag">${w.builtin ? '内置模板' : '自定义'}</span>
+            </div>
+            <div class="inspect-desc">${escapeHtml(w.desc || '')}</div>
+          </div>
+          <div class="inspect-ops">
+            <button type="button" class="btn btn-primary btn-xs" data-run-wf="${escapeHtml(w.id)}">▶ 一键运行</button>
+          </div>
+        </div>
+      `).join('');
+      list.querySelectorAll('button[data-run-wf]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const text = (textArea.value || '').trim();
+          if (!text) {
+            toast('请先在编辑区输入或导入正文再运行流水线', true);
+            return;
+          }
+          try {
+            const res = await api(`/api/workflows/${encodeURIComponent(btn.dataset.runWf)}/run`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, filename: ($('#filenameInput')?.value || '').trim() }),
+            });
+            closeStudioModal('#workflowsMask', '#workflowsModal');
+            state.taskId = res.task_id;
+            setBusy(true);
+            setProgress(5, `流水线「${res.workflow}」启动中…`);
+            pollTask(res.task_id);
+          } catch (err) {
+            toast('流水线启动失败：' + err.message, true);
+          }
+        });
+      });
+    } catch (err) {
+      list.innerHTML = `<p class="danger-text">加载失败：${escapeHtml(err.message || '')}</p>`;
+    }
+  }
+
+  async function loadProjectsV35() {
+    const list = $('#projectsList');
+    if (!list) return;
+    try {
+      const data = await api('/api/projects');
+      const items = data.items || [];
+      if (!items.length) {
+        list.innerHTML = '<div class="empty-state">还没有连载项目，可在上方新建专辑并导出标准播客 RSS。</div>';
+        return;
+      }
+      list.innerHTML = items.map((p) => `
+        <div class="inspect-card">
+          <div class="inspect-main">
+            <div class="inspect-head">
+              <span class="inspect-term">${escapeHtml(p.name)}</span>
+              <span class="inspect-tag">${(p.episode_ids || []).length} 集</span>
+              <span class="muted">主播：${escapeHtml(p.author || 'Doc2Audio')}</span>
+            </div>
+            <div class="inspect-desc">${escapeHtml(p.base_url || '')}</div>
+          </div>
+          <div class="inspect-ops">
+            <a class="btn btn-soft btn-xs" href="/api/projects/${encodeURIComponent(p.id)}/rss" download="${escapeHtml(p.id)}_feed.xml">📡 导出 feed.xml</a>
+            <button type="button" class="btn btn-ghost btn-xs danger-text" data-del-proj="${escapeHtml(p.id)}">删除</button>
+          </div>
+        </div>
+      `).join('');
+      list.querySelectorAll('button[data-del-proj]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/projects/${encodeURIComponent(btn.dataset.delProj)}`, { method: 'DELETE' });
+            loadProjectsV35();
+            toast('项目已删除');
+          } catch (err) {
+            toast('删除失败：' + err.message, true);
+          }
+        });
+      });
+    } catch (_) { /* ignore */ }
+  }
+
+  function renderQcReportV35(qc) {
+    const box = $('#audioQcReport');
+    if (!box) return;
+    const badgeCls = qc.status === 'pass' ? ' covered' : '';
+    const silHtml = (qc.long_silences || []).length
+      ? `<div class="inspect-ctx">长静音区间：${qc.long_silences.map((s) => `${(s.start_ms / 1000).toFixed(1)}s~${(s.end_ms / 1000).toFixed(1)}s`).join('，')}</div>`
+      : '';
+    box.innerHTML = `
+      <div class="inspect-card">
+        <div class="inspect-main">
+          <div class="inspect-head">
+            <span class="inspect-term">质检结论</span>
+            <span class="inspect-tag${badgeCls}">${qc.status === 'pass' ? '✅ 达标' : '⚠ 建议优化'}</span>
+          </div>
+          <div class="inspect-desc">${escapeHtml(qc.summary || '')}</div>
+          <div class="inspect-ctx">综合响度：<b>${qc.integrated_lufs ?? '—'} LUFS</b> · 真峰值：<b>${qc.true_peak_db ?? '—'} dBTP</b> · 长静音：<b>${(qc.long_silences || []).length} 处</b></div>
+          ${silHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function initV35() {
+    // 1. 文本 ↔ 剧本分镜双向切换
+    $('#editorViewSwitch')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-eview]');
+      if (!btn) return;
+      const mode = btn.dataset.eview;
+      $$('#editorViewSwitch button').forEach((b) => b.classList.toggle('active', b === btn));
+      const isScript = mode === 'script';
+      $('#editorWrap')?.classList.toggle('hidden', isScript);
+      $('#scriptStudioView')?.classList.toggle('hidden', !isScript);
+      if (isScript) {
+        scriptBlocksV35 = parseTextToScriptBlocksV35(textArea.value);
+        renderScriptCardsV35();
+      }
+    });
+    $('#scriptAddLineBtn')?.addEventListener('click', () => {
+      scriptBlocksV35.push({ voice: '默认声音', text: '' });
+      renderScriptCardsV35();
+    });
+    $('#scriptAddSfxBtn')?.addEventListener('click', () => {
+      scriptBlocksV35.push({ voice: '默认声音', text: '[音效:叮咚]' });
+      syncScriptBlocksToTextAreaV35();
+      renderScriptCardsV35();
+    });
+
+    // 2. ASR 录音转稿
+    const closeAsr = () => closeStudioModal('#asrMask', '#asrModal');
+    $('#asrImportBtn')?.addEventListener('click', async () => {
+      openStudioModal('#asrMask', '#asrModal');
+      try {
+        const cfg = await api('/api/asr/config');
+        if ($('#asrBaseUrlInput')) $('#asrBaseUrlInput').value = cfg.base_url || '';
+        if ($('#asrModelInput')) $('#asrModelInput').value = cfg.model || '';
+        if ($('#asrApiKeyInput')) $('#asrApiKeyInput').value = cfg.api_key || '';
+        if ($('#asrRemoveFillersToggle')) $('#asrRemoveFillersToggle').checked = cfg.remove_fillers !== false;
+      } catch (_) { /* ignore */ }
+    });
+    $('#closeAsr')?.addEventListener('click', closeAsr);
+    $('#asrMask')?.addEventListener('click', closeAsr);
+    $('#asrSaveBtn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/asr/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            base_url: ($('#asrBaseUrlInput')?.value || '').trim(),
+            model: ($('#asrModelInput')?.value || '').trim(),
+            api_key: ($('#asrApiKeyInput')?.value || '').trim(),
+            remove_fillers: !!$('#asrRemoveFillersToggle')?.checked,
+          }),
+        });
+        toast('ASR 接口配置已保存');
+      } catch (err) {
+        toast('保存失败：' + err.message, true);
+      }
+    });
+    $('#asrStartBtn')?.addEventListener('click', async () => {
+      const file = ($('#asrFileInput')?.files || [])[0];
+      if (!file) {
+        toast('请先选择音视频文件', true);
+        return;
+      }
+      const btn = $('#asrStartBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在抽音并转写…';
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const res = await api('/api/asr/transcribe', { method: 'POST', body: form });
+        textArea.value = res.text || '';
+        textArea.dispatchEvent(new Event('input', { bubbles: true }));
+        if (res.suggested_name && $('#filenameInput')) $('#filenameInput').value = res.suggested_name;
+        updateStats();
+        closeAsr();
+        toast(`转写完成，共 ${res.char_count || 0} 字，已载入编辑区`);
+      } catch (err) {
+        toast('转写失败：' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🚀 开始转写并载入编辑区';
+      }
+    });
+
+    // 3. 一键工作流流水线
+    const closeWf = () => closeStudioModal('#workflowsMask', '#workflowsModal');
+    $('#workflowsBtn')?.addEventListener('click', () => {
+      $('#topMoreMenu')?.classList.add('hidden');
+      openStudioModal('#workflowsMask', '#workflowsModal');
+      loadWorkflowsV35();
+    });
+    $('#closeWorkflows')?.addEventListener('click', closeWf);
+    $('#workflowsMask')?.addEventListener('click', closeWf);
+
+    // 4. 连载项目空间
+    const closeProj = () => closeStudioModal('#projectsMask', '#projectsModal');
+    $('#projectsBtn')?.addEventListener('click', () => {
+      $('#topMoreMenu')?.classList.add('hidden');
+      openStudioModal('#projectsMask', '#projectsModal');
+      loadProjectsV35();
+    });
+    $('#closeProjects')?.addEventListener('click', closeProj);
+    $('#projectsMask')?.addEventListener('click', closeProj);
+    $('#projCreateBtn')?.addEventListener('click', async () => {
+      const name = ($('#projNameInput')?.value || '').trim();
+      if (!name) {
+        toast('请填写项目名称', true);
+        return;
+      }
+      try {
+        await api('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            author: ($('#projAuthorInput')?.value || '').trim(),
+            base_url: ($('#projBaseUrlInput')?.value || '').trim(),
+          }),
+        });
+        if ($('#projNameInput')) $('#projNameInput').value = '';
+        loadProjectsV35();
+        toast('连载项目创建成功');
+      } catch (err) {
+        toast('创建失败：' + err.message, true);
+      }
+    });
+
+    // 5. 广播级音频质检中心
+    const closeQc = () => closeStudioModal('#audioQcMask', '#audioQcModal');
+    $('#openAudioQcBtn')?.addEventListener('click', async () => {
+      const res = state.currentResult;
+      if (!res || !res.audio_filename) {
+        toast('请先生成音频后再执行质检', true);
+        return;
+      }
+      openStudioModal('#audioQcMask', '#audioQcModal');
+      if ($('#audioQcReport')) $('#audioQcReport').innerHTML = '<p class="muted">正在测量 LUFS 响度、真峰值与异常静音…</p>';
+      try {
+        const qc = await api(`/api/audio/${encodeURIComponent(res.audio_filename)}/qc`, { method: 'POST' });
+        renderQcReportV35(qc);
+      } catch (err) {
+        if ($('#audioQcReport')) $('#audioQcReport').innerHTML = `<p class="danger-text">质检失败：${escapeHtml(err.message || '')}</p>`;
+      }
+    });
+    $('#closeAudioQc')?.addEventListener('click', closeQc);
+    $('#audioQcCancelBtn')?.addEventListener('click', closeQc);
+    $('#audioQcMask')?.addEventListener('click', closeQc);
+    $('#audioQcFixBtn')?.addEventListener('click', async () => {
+      const res = state.currentResult;
+      if (!res || !res.audio_filename) return;
+      const btn = $('#audioQcFixBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在修复响度…';
+      try {
+        const out = await api(`/api/audio/${encodeURIComponent(res.audio_filename)}/qc-fix`, { method: 'POST' });
+        renderQcReportV35(out.qc);
+        const player = $('#player');
+        if (player && res.audio_url) {
+          player.src = `${res.audio_url}?t=${Date.now()}`;
+          player.load();
+        }
+        toast('已修复响度至 -16 LUFS 广播标准');
+      } catch (err) {
+        toast('修复失败：' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔧 一键修复响度至 -16 LUFS';
       }
     });
   }

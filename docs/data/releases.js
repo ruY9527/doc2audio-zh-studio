@@ -20,11 +20,38 @@
  * ========================================================================== */
 window.RELEASES = [
   {
+    version: "3.5.0",
+    date: "2026-12-26",
+    title: "剧本分镜工作室、ASR 录音转稿、一键流水线、连载项目空间与音频质检版",
+    type: "feature",
+    tag: "Latest",
+    summary:
+      "全面打通规模化有声内容生产五大闭环：纯文本与可视化剧本分镜双向无损编辑 + AI 广播剧导演模式、可插拔 ASR 音视频转稿重制、4 套内置一键工作流流水线与 Webhook 回调、连载项目空间与整季 RSS feed.xml 导出，以及纯 ffmpeg 广播级音频质检（LUFS / True Peak / 长静音与一键修复）。",
+    items: [
+      {
+        type: "feature",
+        text: "可视化「🎬 剧本分镜视图」与 AI 广播剧导演模式（audio_drama）：支持台词卡片双向无损同步、调序与插入音效。"
+      },
+      {
+        type: "feature",
+        text: "可插拔 ASR 录音转稿引擎（OpenAI Whisper / 硅基流动 / 本地 HTTP）：自动抽取 16kHz 音轨、清洗口癖并回流编辑区重配。"
+      },
+      {
+        type: "feature",
+        text: "一键工作流流水线（4 套开箱模板 + 自定义 CRUD + Webhook 异步回调）与连载项目空间（整季播客 RSS 2.0 feed.xml 导出）。"
+      },
+      {
+        type: "feature",
+        text: "广播级音频质检中心（Audio QC）：检测 Integrated LUFS、True Peak dBTP 与异常超长静音，支持一键修复至 -16 LUFS。"
+      }
+    ]
+  },
+  {
     version: "3.4.0",
     date: "2026-12-26",
     title: "可视化波形时间轴、播客发布套件、自动监听与双语精听版",
     type: "feature",
-    tag: "Latest",
+    tag: "",
     summary:
       "面向专业创作者与自动化团队补齐五大核心能力：Canvas 可视化波形条与单段原地热重录、MP3/M4A ID3 封面与播客单集发布包（Shownotes + RSS XML）、Headless CLI 与自动监控文件夹、方言/外语播音员与双语精听模式，以及长文大纲导航与 A/B 声音对比实验室。",
     items: [

@@ -614,12 +614,12 @@ class TestDocsAndFrontend:
         html = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
         for token in ('id="heroDownloadLabel"', 'id="heroDlSwitch"', 'id="dlTabs"'):
             assert token in html, f"docs/index.html 缺少 {token}"
-        assert "v3.4.0" in html
+        assert "v3.5.0" in html
 
     def test_releases_latest_is_230(self):
         text = (ROOT / "docs" / "data" / "releases.js").read_text(encoding="utf-8")
-        assert text.index('version: "3.4.0"') < text.index('version: "3.3.0"') < text.index('version: "3.2.0"')
-        first_block = text.split('version: "3.4.0"', 1)[1].split('version: "3.3.0"', 1)[0]
+        assert text.index('version: "3.5.0"') < text.index('version: "3.4.0"') < text.index('version: "3.3.0"')
+        first_block = text.split('version: "3.5.0"', 1)[1].split('version: "3.4.0"', 1)[0]
         assert 'tag: "Latest"' in first_block
 
     def test_roadmap_moves_cross_platform_to_done(self):

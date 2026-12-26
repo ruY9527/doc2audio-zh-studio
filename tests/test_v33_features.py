@@ -207,8 +207,8 @@ class TestV33WebClipperAndFrontend:
         html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
         js = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
         for hook in (
-            'href="/styles.css?v=3.4.0"',
-            'src="/app.js?v=3.4.0"',
+            'href="/styles.css?v=3.5.0"',
+            'src="/app.js?v=3.5.0"',
             'id="clipUrlBtn"',
             'id="pronInspectBtn"',
             'id="pronInspectModal"',
@@ -226,5 +226,5 @@ class TestV33WebClipperAndFrontend:
         ):
             assert hook in html, f"frontend/index.html 缺少 v3.3.0 钩子 {hook}"
         assert "function initV33(" in js
-        assert config.VERSION == "3.4.0"
-        assert app.version == "3.4.0"
+        assert config.VERSION == "3.5.0"
+        assert app.version == "3.5.0"
