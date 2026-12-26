@@ -54,12 +54,38 @@ class EngineRegistry:
 
 engine_registry = EngineRegistry()
 
+
+def is_valid_voice(voice_id: str) -> bool:
+    """V3.1：校验音色是否合法（内置 Edge 音色 / 当前引擎默认音色 / 本地克隆音色）。"""
+    from .. import config
+
+    vid = str(voice_id or "").strip()
+    if not vid:
+        return False
+    if vid in config.VOICE_MAP:
+        return True
+    settings = load_engine_settings()
+    active_id = settings["active_engine"]
+    active_cfg = settings["engines"].get(active_id, {})
+    if active_id == "openai_compat" and vid == str(active_cfg.get("default_voice") or "").strip():
+        return True
+    try:
+        from ..voice_cloning import voice_cloning_manager
+
+        if voice_cloning_manager.get(vid) is not None:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 __all__ = [
     "BaseTTSEngine",
     "EngineCapabilities",
     "EngineError",
     "EngineRegistry",
     "engine_registry",
+    "is_valid_voice",
     "load_engine_settings",
     "public_engine_config",
     "set_active_engine",

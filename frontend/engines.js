@@ -29,6 +29,12 @@
     return data;
   }
 
+  function notifyEngineChanged() {
+    window.dispatchEvent(new CustomEvent('doc2audio:engine-changed', {
+      detail: { activeEngine: engineState.activeEngine },
+    }));
+  }
+
   function showNotice(text, isError) {
     const el = $('#engineNotice');
     if (!el) return;
@@ -139,6 +145,10 @@
             <span>接口路径 (Endpoint)</span>
             <input type="text" id="engEndpoint" value="${esc(cfg.endpoint || '/tts')}" />
           </label>
+          <label class="engine-field" id="engBodyTemplateWrap" style="grid-column: 1 / -1;${cfg.preset === 'custom' ? '' : ' display:none;'}">
+            <span>自定义 JSON 请求模板（支持 {text} / {voice} / {speed} / {reference_audio} / {reference_text}）</span>
+            <textarea id="engBodyTemplate" rows="3" placeholder='{"text":"{text}","voice":"{voice}","speed":"{speed}"}'>${esc(cfg.body_template || '')}</textarea>
+          </label>
         ` : ''}
         ${isEdge ? '' : `
           <label class="engine-field">
@@ -152,9 +162,15 @@
         </label>
       </div>
       <div class="engine-actions">
+        <button class="btn btn-ghost btn-sm" id="enginePreviewBtn" type="button">🔊 试听一句</button>
         <button class="btn btn-ghost btn-sm" id="engineTestBtn" type="button">🔌 测试连接</button>
         <button class="btn btn-primary btn-sm" id="engineSaveBtn" type="button">💾 保存配置</button>
       </div>`;
+
+    $('#engPreset')?.addEventListener('change', (ev) => {
+      const wrap = $('#engBodyTemplateWrap');
+      if (wrap) wrap.style.display = ev.target.value === 'custom' ? '' : 'none';
+    });
 
     const activateBtn = $('#engineActivateBtn');
     if (activateBtn && !eng.active) {
@@ -166,12 +182,36 @@
             body: JSON.stringify({ engine_id: eng.id }),
           });
           applyEnginesState(data);
+          notifyEngineChanged();
           showNotice(`已切换为「${eng.name}」`);
         } catch (err) {
           showNotice(err.message, true);
         }
       });
     }
+
+    $('#enginePreviewBtn')?.addEventListener('click', async () => {
+      showNotice('正在生成试听音频…');
+      try {
+        const resp = await fetch(`/api/engines/${encodeURIComponent(eng.id)}/preview`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: '你好，这是一段语音引擎试听。' }),
+        });
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.detail || `试听失败（${resp.status}）`);
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.onended = () => URL.revokeObjectURL(url);
+        await audio.play();
+        showNotice(`正在试听「${eng.name}」`);
+      } catch (err) {
+        showNotice(err.message, true);
+      }
+    });
 
     $('#engineSaveBtn')?.addEventListener('click', async () => {
       const payload = {
@@ -182,6 +222,7 @@
       if ($('#engDefaultVoice')) payload.default_voice = $('#engDefaultVoice').value.trim();
       if ($('#engPreset')) payload.preset = $('#engPreset').value;
       if ($('#engEndpoint')) payload.endpoint = $('#engEndpoint').value.trim();
+      if ($('#engBodyTemplate')) payload.body_template = $('#engBodyTemplate').value.trim();
       const rawKey = $('#engApiKey')?.value;
       if (rawKey) payload.api_key = rawKey.trim();
       try {
@@ -191,6 +232,7 @@
           body: JSON.stringify(payload),
         });
         applyEnginesState(res.state);
+        notifyEngineChanged();
         showNotice(`已保存「${eng.name}」配置`);
       } catch (err) {
         showNotice(err.message, true);
@@ -239,6 +281,7 @@
         try {
           await requestJson(`/api/cloned-voices/${encodeURIComponent(v.id)}`, { method: 'DELETE' });
           await loadClonedVoices();
+          notifyEngineChanged();
           showNotice(`已删除「${v.name}」`);
         } catch (err) {
           showNotice(err.message, true);
@@ -320,6 +363,7 @@
         nameInput.value = '';
         if ($('#clonePromptInput')) $('#clonePromptInput').value = '';
         await loadClonedVoices();
+        notifyEngineChanged();
         showNotice(`已添加克隆声音「${name}」`);
       } catch (err) {
         showNotice(err.message, true);

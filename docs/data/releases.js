@@ -20,11 +20,44 @@
  * ========================================================================== */
 window.RELEASES = [
   {
+    version: "3.1.0",
+    date: "2026-12-26",
+    title: "多引擎全链路贯通版：合成统一分发、克隆音色多角色混读与一键试听",
+    type: "feature",
+    tag: "Latest",
+    summary:
+      "将 v3.0.0 的可插拔引擎层与声音克隆库真正贯通到每一条合成流水线：切换引擎后单篇、批量、局部试听与 PPTX 视频全部生效，克隆声音直接支持 [声音:自定义名] 多角色混读，并在引擎中心内支持一键试听与自定义 JSON 请求模板。",
+    items: [
+      {
+        type: "feature",
+        text: "tts_engine.synthesize_segments() 按激活引擎动态分发至 Edge / OpenAI 兼容 / 本地 HTTP，并发度受引擎配置约束，自动注入克隆干声参考音频。"
+      },
+      {
+        type: "feature",
+        text: "/api/voices 返回 cloned_voices 与引擎能力矩阵；resolve_voice_token() 支持按名称或 ID 解析克隆声音，直接打通多角色混读。"
+      },
+      {
+        type: "feature",
+        text: "新增 POST /api/engines/{engine_id}/preview 一键试听接口与弹窗「试听一句」按钮，后台自动清理临时文件。"
+      },
+      {
+        type: "feature",
+        text: "local_http 引擎新增 custom JSON 请求模板（支持 {text}/{voice}/{speed}/{reference_audio}/{reference_text} 占位符）。"
+      },
+      {
+        type: "improve",
+        text: "引擎切换或增删克隆音色后通过 doc2audio:engine-changed 事件自动刷新主界面音色列表与服务状态。"
+      }
+    ],
+    notes: [
+      "100% 向后兼容 V1.0 ~ V3.0。"
+    ]
+  },
+  {
     version: "3.0.0",
     date: "2026-12-25",
     title: "架构升级重大版：可插拔多语音引擎、本地离线接入与真人声音克隆",
     type: "major",
-    tag: "Latest",
     summary:
       "打破对单一在线 Edge TTS 的绑定，引入零重依赖的 backend/engines/ 插件层与真人参考干声克隆工作台。上层切段、停顿/连读、音字分离、字幕精校、BGM 闪避、PPTX 视频与 M4B 章节书签 100% 自动复用。",
     items: [

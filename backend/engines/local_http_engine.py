@@ -16,8 +16,41 @@ def _build_local_payload(
     rate: float,
     reference_audio: Optional[Path],
     reference_text: Optional[str],
+    body_template: str = "",
 ) -> Dict[str, Any]:
+    import json
+
     preset_low = (preset or "indextts").lower()
+    if preset_low == "custom" and (body_template or "").strip():
+        try:
+            tpl = json.loads(body_template)
+            if isinstance(tpl, dict):
+                mapping = {
+                    "{text}": text,
+                    "{voice}": voice_id,
+                    "{speed}": round(float(rate or 1.0), 3),
+                    "{reference_audio}": str(reference_audio) if reference_audio else "",
+                    "{reference_text}": reference_text or "",
+                }
+
+                def _subst(val: Any) -> Any:
+                    if isinstance(val, str):
+                        if val in mapping:
+                            return mapping[val]
+                        out = val
+                        for k, v in mapping.items():
+                            if k in out:
+                                out = out.replace(k, str(v))
+                        return out
+                    if isinstance(val, dict):
+                        return {k: _subst(v) for k, v in val.items()}
+                    if isinstance(val, list):
+                        return [_subst(x) for x in val]
+                    return val
+
+                return _subst(tpl)
+        except ValueError:
+            pass
     if preset_low == "cosyvoice":
         payload: Dict[str, Any] = {
             "tts_text": text,
@@ -118,7 +151,15 @@ class LocalHTTPTTSServiceEngine(BaseTTSEngine):
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        payload = _build_local_payload(preset, text, voice_id, rate, reference_audio, reference_text)
+        payload = _build_local_payload(
+            preset,
+            text,
+            voice_id,
+            rate,
+            reference_audio,
+            reference_text,
+            body_template=str(c.get("body_template") or ""),
+        )
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:

@@ -285,9 +285,19 @@ async def synthesize_segments(
     collect_timing: bool = False,
 ) -> Dict[int, SynthesisResult]:
     """受控并发合成多段文本，返回 ``{segment_idx: SynthesisResult}``。"""
+    from .engines import engine_registry, load_engine_settings
+    from .voice_cloning import voice_cloning_manager
+
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    semaphore = asyncio.Semaphore(max(1, int(concurrency)))
+    engine_settings = load_engine_settings()
+    active_id = engine_registry.active_id()
+    active_engine = engine_registry.active()
+    engine_cfg = engine_settings["engines"].get(active_id, {})
+    cfg_conc = int(engine_cfg.get("concurrency") or concurrency or 1)
+    effective_concurrency = max(1, min(int(concurrency), cfg_conc)) if active_id != "edge" else max(1, int(concurrency))
+
+    semaphore = asyncio.Semaphore(effective_concurrency)
     results: Dict[int, SynthesisResult] = {}
     total = len(items)
     done = 0
@@ -302,15 +312,36 @@ async def synthesize_segments(
                 raise SynthesisCancelled()
             dest = out_dir / f"seg_{job.idx:05d}.mp3"
             effective_rate = job.rate if job.rate else rate
-            result = await synthesize_to_file(
-                job.text,
-                job.voice_id or voice_id,
-                dest,
-                rate=rate_to_percent(effective_rate),
-                volume=job.volume,
-                pitch=job.pitch,
-                collect_timing=collect_timing,
-            )
+            target_voice = job.voice_id or voice_id
+            if active_id == "edge":
+                result = await synthesize_to_file(
+                    job.text,
+                    target_voice,
+                    dest,
+                    rate=rate_to_percent(effective_rate),
+                    volume=job.volume,
+                    pitch=job.pitch,
+                    collect_timing=collect_timing,
+                )
+            else:
+                ref_audio: Optional[Path] = None
+                ref_text: Optional[str] = None
+                cloned = voice_cloning_manager.resolve_by_name_or_id(target_voice)
+                if cloned:
+                    ref_audio = voice_cloning_manager.sample_path(str(cloned.get("id") or ""))
+                    ref_text = str(cloned.get("prompt_text") or "") or None
+                result = await active_engine.synthesize_segment(
+                    job.text,
+                    target_voice,
+                    dest,
+                    rate=effective_rate,
+                    volume=job.volume,
+                    pitch=job.pitch,
+                    reference_audio=ref_audio,
+                    reference_text=ref_text,
+                    collect_timing=collect_timing,
+                    cfg=engine_cfg,
+                )
             results[job.idx] = result
             async with done_lock:
                 done += 1

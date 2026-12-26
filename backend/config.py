@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 # 运行态标识
 # ----------------------------------------------------------------------------
 IS_FROZEN = bool(getattr(sys, "frozen", False))
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 APP_VERSION = VERSION
 
 
@@ -535,6 +535,15 @@ def resolve_voice_token(token: str) -> Optional[str]:
         return hit
     if raw in RETIRED_VOICE_IDS:
         return RETIRED_VOICE_IDS[raw]
+    # V3.1：支持按名称或 ID 解析本地克隆声音（[声音:王总讲解音]）
+    try:
+        from .voice_cloning import voice_cloning_manager
+
+        cloned = voice_cloning_manager.resolve_by_name_or_id(raw)
+        if cloned:
+            return str(cloned.get("id") or "")
+    except Exception:  # noqa: BLE001
+        pass
     return None
 
 

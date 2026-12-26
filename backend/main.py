@@ -665,8 +665,15 @@ async def health() -> Dict[str, Any]:
 
 @app.get("/api/voices")
 async def voices() -> Dict[str, Any]:
+    from .engines import engine_registry
+    from .voice_cloning import voice_cloning_manager
+
+    active = engine_registry.active()
     return {
         "voices": config.VOICES,
+        "cloned_voices": voice_cloning_manager.list_dicts(),
+        "active_engine": active.engine_id,
+        "engine_capabilities": active.capabilities.to_dict(),
         "default_female": config.DEFAULT_FEMALE_VOICE_ID,
         "default_male": config.DEFAULT_MALE_VOICE_ID,
         "presets": config.PAUSE_PRESETS,
@@ -918,8 +925,10 @@ async def preview_selection(payload: PreviewSelectionRequest):
             detail=f"单次试听最多 {config.SELECTION_PREVIEW_MAX_CHARS} 字，请缩小选中范围。",
         )
 
+    from .engines import is_valid_voice
+
     voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
-    if voice_id not in config.VOICE_MAP:
+    if not is_valid_voice(voice_id):
         raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
     profile = _resolve_pause_profile(payload)
     ctx = extract_context_at_offset(full, start, voice_id, payload.rate)
@@ -1054,8 +1063,10 @@ async def pronunciation_test(payload: PronunciationTestRequest):
     """用当前播音员念出替换后的效果（不入库、不落历史）。"""
     from .pronunciation import PronunciationRule, apply_pronunciation_dict
 
+    from .engines import is_valid_voice
+
     voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
-    if voice_id not in config.VOICE_MAP:
+    if not is_valid_voice(voice_id):
         raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
     source = (payload.source or "").strip()
     sample = (payload.text or source).strip()
@@ -1150,8 +1161,10 @@ async def synthesize(payload: SynthesizeRequest) -> Dict[str, Any]:
     if not text.strip():
         raise HTTPException(status_code=400, detail="文本内容为空，请先输入或上传文档。")
 
+    from .engines import is_valid_voice
+
     voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
-    if voice_id not in config.VOICE_MAP:
+    if not is_valid_voice(voice_id):
         raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
 
     profile = _resolve_pause_profile(payload)
@@ -1283,8 +1296,10 @@ async def video_synthesize(payload: VideoSynthesizeRequest) -> Dict[str, Any]:
     session = video_exporter.get_session(payload.pptx_session_id)
     if session is None:
         raise HTTPException(status_code=400, detail="PPT 会话不存在或已过期，请重新上传。")
+    from .engines import is_valid_voice
+
     voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
-    if voice_id not in config.VOICE_MAP:
+    if not is_valid_voice(voice_id):
         raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
     profile = _resolve_pause_profile(payload)
     state = task_manager.create()
@@ -1618,8 +1633,10 @@ async def batch_upload(
 
 @app.post("/api/batch/start")
 async def batch_start(payload: BatchStartRequest) -> Dict[str, Any]:
+    from .engines import is_valid_voice
+
     voice_id = (payload.voice_id or config.DEFAULT_VOICE_ID).strip()
-    if voice_id not in config.VOICE_MAP:
+    if not is_valid_voice(voice_id):
         raise HTTPException(status_code=400, detail="所选播音员不存在，请重新选择。")
 
     overrides: Dict[str, Dict[str, Any]] = {}
@@ -2093,6 +2110,63 @@ async def engines_health(engine_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"未知的语音引擎：{engine_id}")
     cfg = load_engine_settings()["engines"].get(engine_id, {})
     return await engine.health_check(cfg)
+
+
+class EnginePreviewRequest(BaseModel):
+    text: str = "你好，这是一段语音引擎试听。"
+    voice_id: str = ""
+    rate: float = 1.0
+
+
+@app.post("/api/engines/{engine_id}/preview")
+async def engines_preview(engine_id: str, payload: EnginePreviewRequest):
+    """V3.1：在引擎设置中心内一键试听目标引擎（不写历史、后台自动清理）。"""
+    import shutil
+
+    from .engines import EngineError, engine_registry, load_engine_settings
+
+    engine = engine_registry.get(engine_id)
+    if engine is None:
+        raise HTTPException(status_code=404, detail=f"未知的语音引擎：{engine_id}")
+    sample_text = (payload.text or "").strip() or "你好，这是一段语音引擎试听。"
+    sample_text = sample_text[:120]
+    cfg = load_engine_settings()["engines"].get(engine_id, {})
+    voice = (payload.voice_id or "").strip()
+    if not voice:
+        if engine_id == "edge":
+            voice = config.DEFAULT_VOICE_ID
+        elif engine_id == "openai_compat":
+            voice = str(cfg.get("default_voice") or "zf_xiaoxiao")
+        else:
+            voice = "default"
+
+    work_dir = config.TMP_DIR / f"eng_preview_{uuid.uuid4().hex[:10]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dest = work_dir / "preview.mp3"
+    try:
+        result = await engine.synthesize_segment(
+            sample_text,
+            voice,
+            dest,
+            rate=float(payload.rate or 1.0),
+            cfg=cfg,
+        )
+        out_path = Path(result.path) if hasattr(result, "path") else dest
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            raise EngineError("试听音频生成为空。")
+    except EngineError as exc:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise HTTPException(status_code=502, detail=f"引擎试听失败：{exc}") from exc
+
+    return FileResponse(
+        out_path,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(lambda: shutil.rmtree(str(work_dir), ignore_errors=True)),
+    )
 
 
 @app.get("/api/cloned-voices")

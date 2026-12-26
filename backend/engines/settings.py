@@ -32,6 +32,7 @@ DEFAULT_ENGINE_CONFIGS: Dict[str, Dict[str, Any]] = {
         "concurrency": 1,
         "timeout_seconds": 120.0,
         "response_format": "wav",
+        "body_template": "",
     },
 }
 
@@ -127,7 +128,7 @@ def update_engine_config(engine_id: str, incoming: Dict[str, Any]) -> Dict[str, 
             except (TypeError, ValueError):
                 pass
             continue
-        if k in ("base_url", "model", "default_voice", "preset", "endpoint", "response_format"):
+        if k in ("base_url", "model", "default_voice", "preset", "endpoint", "response_format", "body_template"):
             current[k] = str(v or "").strip()
     settings["engines"][engine_id] = current
     save_engine_settings(settings)
